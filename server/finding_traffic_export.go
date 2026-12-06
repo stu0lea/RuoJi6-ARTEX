@@ -226,6 +226,9 @@ func resolveExportScreenshot(workspaceDir, raw string) (string, bool) {
 		return "", false
 	}
 	matches, err := filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "sessions", "*", rel))
+		if len(matches) == 0 {
+			matches, err = filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "tasks", "*", rel))
+		}
 	if err != nil || len(matches) == 0 {
 		return "", false
 	}

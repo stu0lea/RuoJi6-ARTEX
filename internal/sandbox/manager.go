@@ -583,9 +583,9 @@ func (m *Manager) recordNetworkCIDRs(netInfo *dockerNetworkInspect) {
 	m.netCIDRMu.Unlock()
 	// attached directly to artex-sandbox (eliminates bridge SNAT so the proxy
 	// observes each sandbox container's real source IP). Fall back to the
-	// bridge gateway on single-network setups.
+	// bridge gateway on single-network setups or when transparent gateway is off.
 	proxyHost := detectLocalIPInSubnets(cidrs)
-	if proxyHost == "" {
+	if proxyHost == "" || !m.cfg.TransparentGateway {
 		proxyHost = gateway
 	}
 	if proxyHost != "" {
