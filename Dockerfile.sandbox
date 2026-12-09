@@ -13,13 +13,21 @@ FROM python:3.12-slim-bookworm
 ENV TZ=Asia/Shanghai \
     DEBIAN_FRONTEND=noninteractive
 
-# 基础渗透/脚本工具 + Chromium 最小运行库与中文字体：
-# 不使用 `playwright install --with-deps`，避免拉入无头容器不需要的
-# xvfb / libgl1-mesa-dri / libllvm15 / libz3 及 60MB+ 多语种字体包。
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# 基础渗透/脚本工具 + Chromium 运行库与中文字体：
+# 仍不使用 `playwright install --with-deps` 拉入全部推荐依赖；这里只显式安装
+# 有头 Chromium 所需的 Xvfb / openbox / xdotool / ImageMagick，
+# 用于报告中的真实浏览器窗口截图（含地址栏）。
+ARG APT_MIRROR="mirrors.tuna.tsinghua.edu.cn"
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources; \
+    elif [ -f /etc/apt/sources.list ]; then \
+      sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list; \
+    fi \
+    && apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim-tiny git jq unzip \
       tzdata procps libcap2-bin libatomic1 \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
+      xvfb x11-utils openbox xdotool imagemagick-6.q16 \
       libasound2 libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 \
       libcairo2 libcups2 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0 \
       libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 \
@@ -63,13 +71,32 @@ RUN mkdir -p /ms-playwright /workspace /etc/artex /usr/local/share/ca-certificat
     && npm cache clean --force \
     && rm -rf /root/.npm /tmp/*
 # 常用渗透/脚本 Python 依赖
+ARG PIP_INDEX_URL=""
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 RUN pip install --no-cache-dir requests httpx beautifulsoup4 pyyaml
+
+# 资产测绘 MCP（fofa-quake-hunter / icp-query）。
+# 两个 MCP 对 mcp SDK 的版本要求互斥（2.x vs 1.27.x），必须各用独立 venv。
+# 路径与主服务数据库里的 MCP command 保持一致，任务沙箱内可直接拉起。
+COPY mcp/ /app/mcp/
+RUN python3 -m venv /app/mcp/fofa-quake-hunter-mcp/.venv \
+    && /app/mcp/fofa-quake-hunter-mcp/.venv/bin/pip install --no-cache-dir \
+      "mcp>=2,<3" httpx \
+    && python3 -m venv /app/mcp/icp-query/.venv \
+    && /app/mcp/icp-query/.venv/bin/pip install --no-cache-dir \
+      "mcp>=1.27,<2" aiohttp aiohttp-jinja2 jinja2 cachetools numpy Pillow PyYAML ujson \
+    && chown -R 1000:1000 /app/mcp
 
 # 可选系统 CA 刷新辅助脚本（默认运行模式下由主服务直接只读挂载合并后的
 # /etc/ssl/certs/ca-certificates.crt，无需容器内 root 权限；若以 root 调试
 # 或自定义镜像启动，可运行此脚本通过 update-ca-certificates 注入 /etc/artex/ca.crt）。
 RUN printf '#!/bin/sh\nif [ -f /etc/artex/ca.crt ] && [ -w /usr/local/share/ca-certificates ]; then\n  cp /etc/artex/ca.crt /usr/local/share/ca-certificates/artex-mitm-ca.crt\n  update-ca-certificates >/dev/null 2>&1 || true\nfi\n' > /usr/local/bin/artex-update-ca.sh \
     && chmod +x /usr/local/bin/artex-update-ca.sh
+
+# 有头 Chromium 的虚拟显示与真实窗口截图辅助脚本。
+COPY scripts/artex-sandbox-entrypoint.sh /usr/local/bin/artex-sandbox-entrypoint.sh
+COPY scripts/artex-browser-window-shot.sh /usr/local/bin/artex-browser-window-shot
+RUN chmod 0755 /usr/local/bin/artex-sandbox-entrypoint.sh /usr/local/bin/artex-browser-window-shot
 
 # 非 root 运行用户（UID/GID 1000，与 ARTEX_SANDBOX_USER 默认值对齐）。
 RUN groupadd -g 1000 sandbox \
@@ -83,6 +110,8 @@ RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true \
     && setcap cap_net_raw+ep /usr/bin/nmap \
     && (setcap cap_net_raw+ep /usr/bin/nping 2>/dev/null || true) \
     && (setcap cap_net_raw+ep /usr/bin/ping 2>/dev/null || setcap cap_net_raw+ep /bin/ping 2>/dev/null || true)
+ENV DISPLAY=:99
 USER 1000:1000
 WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/artex-sandbox-entrypoint.sh"]
 CMD ["sleep", "infinity"]

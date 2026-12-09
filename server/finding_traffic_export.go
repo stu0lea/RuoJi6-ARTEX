@@ -37,6 +37,7 @@ func writeFindingsEvidenceZip(out io.Writer, findings []*db.DBFinding, stage str
 
 func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage string, now time.Time, workspaceDir string) error {
 	store := evidence.New(nil, nil, stage) // private export copy; not subject to GC
+	inline := packetInline(stage)
 	used := map[string]int{}
 	evidencePaths := map[string]bool{}
 	for _, f := range findings {
@@ -46,7 +47,13 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			name = fmt.Sprintf("%s-%d.md", strings.TrimSuffix(base, ".md"), n+1)
 		}
 		used[base]++
-		reportText, screenshots, err := prepareFindingExportReport(report.SingleFindingMarkdown(f, now), f.ID, workspaceDir)
+		markdown := report.SingleFindingMarkdownWith(f, now, report.MarkdownOptions{
+			IncludeEvidence:       true,
+			IncludeTrafficSummary: true,
+			Attachments:           true,
+			Inline:                inline,
+		})
+		reportText, screenshots, err := prepareFindingExportReport(markdown, f.ID, workspaceDir)
 		if err != nil {
 			return err
 		}
@@ -155,6 +162,29 @@ func buildFindingsEvidenceZip(path string, findings []*db.DBFinding, stage strin
 	return nil
 }
 
+// packetInline reads bound request/response bodies from the staged evidence
+// copy so exports are immune to concurrent evidence GC. Reports embed at most
+// report.DefaultPacketBytes for a request and report.DefaultResponseBytes for
+// a response; full bodies stay available in the finding detail page.
+func packetInline(stage string) report.InlineOptions {
+	store := evidence.New(nil, nil, stage)
+	return report.InlineOptions{
+		Load: func(f *db.DBFinding, b *db.FindingTrafficBinding, side string) report.PacketData {
+			body, total, err := store.OpenBody(b.Snapshot, side)
+			if err != nil {
+				return report.PacketData{Err: err}
+			}
+			defer body.Close()
+			buf := make([]byte, report.DefaultPacketBytes+1)
+			n, readErr := io.ReadFull(body, buf)
+			if readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF {
+				return report.PacketData{Err: readErr}
+			}
+			return report.PacketData{Body: buf[:n], Total: total}
+		},
+	}
+}
+
 func copyZipFile(zw *zip.Writer, archivePath, sourcePath string) error {
 	in, err := os.Open(sourcePath)
 	if err != nil {
@@ -226,9 +256,9 @@ func resolveExportScreenshot(workspaceDir, raw string) (string, bool) {
 		return "", false
 	}
 	matches, err := filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "sessions", "*", rel))
-		if len(matches) == 0 {
-			matches, err = filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "tasks", "*", rel))
-		}
+	if len(matches) == 0 {
+		matches, err = filepath.Glob(filepath.Join(filepath.Clean(workspaceDir), "tasks", "*", rel))
+	}
 	if err != nil || len(matches) == 0 {
 		return "", false
 	}

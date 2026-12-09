@@ -22,6 +22,7 @@ import (
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/traffic"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -281,6 +282,7 @@ type Manager struct {
 	traffic     *traffic.Traffic       // process-wide recording proxy (may be nil)
 	enrich      *enrich.Engine         // engine-side asset auto-completion (DNS/HTTP)
 	interceptor *intercept.Interceptor // user-configured tool-call interception rules
+	oob         *oob.Manager           // per-task interactsh clients for OAST callbacks
 
 	companyMu sync.Mutex // serializes task/company-scope commits with live handle registration
 	// taskStateMu preserves commit order between PostgreSQL lifecycle writes and
@@ -345,6 +347,14 @@ const (
 	settingTavilyKey           = "tavily_search_api_key"
 	settingDeepSeekSearchKey   = "deepseek_search_api_key"
 	settingWebSearchProxy      = "web_search_proxy"
+	settingInteractshEnabled   = "interactsh_enabled"
+	settingInteractshServer    = "interactsh_server"
+	settingInteractshToken     = "interactsh_token"
+	settingInteractshHTTPPort  = "interactsh_http_port"
+	settingInteractshMaxTokens = "interactsh_max_tokens"
+	// settingInteractshDeployParams stores the non-secret deploy form fields so
+	// the page can restore them. SSH passwords and private keys stay ephemeral.
+	settingInteractshDeployParams = "interactsh_deploy_params"
 	// settingGlobalProxy is the global egress proxy for all target traffic
 	// (http/https/socks5). Empty = direct. Distinct from web_search_proxy (which
 	// only routes the search backend) and the per-profile LLM proxy.
@@ -708,6 +718,31 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if v, ok, _ := pg.GetSetting(settingWebSearchProxy); ok {
 		m.webSearchProxy = v
 	}
+	interactshServer := ""
+	if v, ok, _ := pg.GetSetting(settingInteractshServer); ok {
+		interactshServer = v
+	}
+	interactshToken := ""
+	if v, ok, _ := pg.GetSetting(settingInteractshToken); ok {
+		interactshToken = v
+	}
+	interactshHTTPPort := 0
+	if v, ok, _ := pg.GetSetting(settingInteractshHTTPPort); ok {
+		interactshHTTPPort, _ = strconv.Atoi(strings.TrimSpace(v))
+	}
+	interactshMaxTokens := oob.DefaultMaxTokensPerTask
+	if v, ok, _ := pg.GetSetting(settingInteractshMaxTokens); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			interactshMaxTokens = n
+		}
+	}
+	m.oob = oob.NewManager(pg, oob.Config{
+		Enabled:          pg.GetBool(settingInteractshEnabled, false),
+		ServerURL:        interactshServer,
+		Token:            interactshToken,
+		HTTPPort:         interactshHTTPPort,
+		MaxTokensPerTask: interactshMaxTokens,
+	})
 	// Global egress proxy (default: direct). When capture is on, feed it to the
 	// MITM as its upstream so recorded traffic exits through it; when capture is
 	// off, ProxyAddr hands it to agents directly (bash env / WebFetch).
@@ -902,6 +937,100 @@ func (m *Manager) SetWebSearch(on bool, backend string, braveKey, tavilyKey, pro
 		m.mu.Lock()
 		m.webSearchProxy = p
 		m.mu.Unlock()
+	}
+	return nil
+}
+
+// Interactsh returns the current OAST client configuration. The token is returned
+// only to the server layer so the settings API can report whether it is stored
+// without echoing the secret to the browser.
+func (m *Manager) Interactsh() (enabled bool, serverURL, token string) {
+	if m.oob == nil {
+		return false, "", ""
+	}
+	cfg := m.oob.Config()
+	return cfg.Enabled, cfg.ServerURL, cfg.Token
+}
+
+// OOBReady reports whether the OOB tools should be exposed to agents. A server
+// address is required because ARTEX deliberately defaults to a self-hosted
+// interactsh server rather than a third-party public one.
+func (m *Manager) OOBReady() bool {
+	enabled, serverURL, _ := m.Interactsh()
+	return enabled && strings.TrimSpace(serverURL) != ""
+}
+
+// OOBHTTPPort returns the port used in generated http:// callback URLs.
+// 0 means "follow the control endpoint's scheme and port".
+func (m *Manager) OOBHTTPPort() int {
+	if m.oob == nil {
+		return 0
+	}
+	return m.oob.Config().HTTPPort
+}
+
+// OOBMaxTokensPerTask returns the callback URL limit applied to each task.
+func (m *Manager) OOBMaxTokensPerTask() int {
+	if m.oob == nil {
+		return oob.DefaultMaxTokensPerTask
+	}
+	return m.oob.Config().MaxTokensPerTask
+}
+
+// SetInteractsh persists and applies the OAST configuration. A nil token leaves
+// the stored token untouched; a pointer to "" clears it. A nil httpPort keeps
+// the stored callback port; 0 means "reuse the control endpoint's port". A nil
+// maxTokens keeps the stored per-task callback URL limit.
+func (m *Manager) SetInteractsh(enabled bool, serverURL string, token *string, httpPort *int, maxTokens *int) error {
+	serverURL = strings.TrimSpace(serverURL)
+	if serverURL != "" {
+		normalized, err := oob.NormalizeServerURL(serverURL)
+		if err != nil {
+			return err
+		}
+		serverURL = normalized
+	}
+	if enabled && serverURL == "" {
+		return errors.New("开启带外回调前请先填写 interactsh 服务器地址")
+	}
+	if maxTokens != nil && (*maxTokens < 1 || *maxTokens > oob.MaxTokensPerTaskLimit) {
+		return fmt.Errorf("每任务子域名上限必须在 1-%d 之间", oob.MaxTokensPerTaskLimit)
+	}
+	if err := m.pg.SetBool(settingInteractshEnabled, enabled); err != nil {
+		return err
+	}
+	if err := m.pg.SetSetting(settingInteractshServer, serverURL); err != nil {
+		return err
+	}
+	if token != nil {
+		if err := m.pg.SetSetting(settingInteractshToken, strings.TrimSpace(*token)); err != nil {
+			return err
+		}
+	}
+	if httpPort != nil {
+		if err := m.pg.SetSetting(settingInteractshHTTPPort, strconv.Itoa(*httpPort)); err != nil {
+			return err
+		}
+	}
+	if maxTokens != nil {
+		if err := m.pg.SetSetting(settingInteractshMaxTokens, strconv.Itoa(*maxTokens)); err != nil {
+			return err
+		}
+	}
+	if m.oob != nil {
+		cfg := m.oob.Config()
+		cfg.Enabled = enabled
+		cfg.ServerURL = serverURL
+		if token != nil {
+			cfg.Token = strings.TrimSpace(*token)
+		}
+		if httpPort != nil {
+			cfg.HTTPPort = *httpPort
+		}
+		if maxTokens != nil {
+			cfg.MaxTokensPerTask = *maxTokens
+		}
+		m.oob.SetConfig(cfg)
 	}
 	return nil
 }
@@ -2063,6 +2192,7 @@ func (m *Manager) SetTaskStatusGuardedReason(id, status, reason string) (won boo
 	}
 	return true, nil
 }
+
 // SetTaskStatus persists a task's lifecycle status (e.g. "done") and reflects it
 // on the in-memory handle so the derived DTO status shows it without a reload.
 func (m *Manager) SetTaskStatus(id, status string) error {
@@ -2115,6 +2245,7 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 	}
 	return nil
 }
+
 // DeleteTask removes a task and optionally its related global data. Traffic has
 // no task-id column, so related exchanges are resolved by exact hosts from the
 // task's asset rows. Files are staged before the database operation; traffic is

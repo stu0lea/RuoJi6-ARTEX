@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#f5f5f5; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+.wrap { width:1280px; background:#f5f5f5; padding:12px; }
+.toolbar { display:flex; align-items:center; gap:8px; padding:8px 12px; background:#fff; border:1px solid #e0e0e0; border-radius:6px; margin-bottom:10px; }
+.toolbar .brand { color:#f56a00; font-weight:600; font-size:14px; margin-right:4px; }
+.toolbar .btn { padding:4px 12px; font-size:12px; color:#333; background:#fff; border:1px solid #d9d9d9; border-radius:4px; }
+.toolbar .btn.primary { background:#f56a00; border-color:#f56a00; color:#fff; }
+.toolbar .sep { width:1px; height:16px; background:#e0e0e0; }
+.toolbar .dim { font-size:12px; color:#999; }
+.cols { display:flex; gap:10px; }
+.panel { flex:1; background:#fff; border:1px solid #e0e0e0; border-radius:6px; overflow:hidden; }
+.panel-head { display:flex; justify-content:space-between; align-items:center; padding:6px 10px; border-bottom:1px solid #f0f0f0; background:#fafafa; }
+.panel-title { font-size:12px; font-weight:600; color:#333; }
+.panel-tabs { display:flex; gap:2px; }
+.tab { font-size:11px; padding:2px 8px; color:#666; border-radius:3px; }
+.tab.active { color:#f56a00; background:#fff1e6; }
+.panel-body { display:flex; font-family: Consolas, "JetBrains Mono", Menlo, monospace; font-size:12.5px; line-height:1.7; }
+.gutter { padding:8px 0; text-align:right; color:#c0c0c0; border-right:1px solid #f0f0f0; min-width:32px; user-select:none; }
+.gutter .ln { padding:0 8px; }
+.code { padding:8px 12px; white-space:pre-wrap; word-wrap:break-word; overflow-wrap:break-word; color:#333; flex:1; }
+.method { color:#e5484d; font-weight:600; }
+.url { color:#1a6fd6; }
+.proto { color:#f56a00; }
+.status { color:#e5484d; font-weight:600; }
+.reqh { color:#333; font-weight:600; }
+.reqv { color:#1a6fd6; }
+.resh { color:#4caf50; font-weight:600; }
+.resv { color:#333; }
+.jsonkey { color:#6f42c1; }
+.jsonval { color:#1a6fd6; }
+.jsonbool { color:#e5484d; }
+.jsonnum { color:#e07b00; }
+.tag { color:#1a6fd6; }
+.body { color:#333; }
+.blank { height:1em; }
+</style></head><body>
+<div class="wrap">
+  <div class="toolbar">
+    <span class="brand">Yak</span><span class="dim">Web Fuzzer</span><span class="sep"></span>
+    <span class="btn primary">发送</span>
+    <span class="btn">HTTPS</span><span class="btn">历史</span>
+    <span class="dim">系统代理：127.0.0.1:7890</span>
+  </div>
+  <div class="cols">
+    
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Request</span>
+      <span class="panel-tabs"><span class="tab">构造请求</span><span class="tab">热加载</span><span class="tab active">美化</span></span>
+    </div>
+    <div class="panel-body">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div><div class="ln">8</div><div class="ln">9</div></div>
+      <div class="code"><div class="line"><span class="method">POST</span> <span class="url">/api/v1/login</span> <span class="proto">HTTP/1.1</span></div>
+<div class="line"><span class="reqh">Host</span>:<span class="reqv"> www.example.com</span>
+<span class="reqh">Content-Type</span>:<span class="reqv"> application/json</span>
+<span class="reqh">User-Agent</span>:<span class="reqv"> Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/135.0.0.0</span>
+<span class="reqh">Accept</span>:<span class="reqv"> application/json</span>
+<span class="reqh">Content-Length</span>:<span class="reqv"> 51</span>
+<span class="reqh">Connection</span>:<span class="reqv"> keep-alive</span></div>
+<div class="blank"></div><div class="line body">{<span class="jsonkey">"username"</span>:<span class="jsonval">"admin"</span>,<span class="jsonkey">"password"</span>:<span class="jsonval">"123456"</span>,<span class="jsonkey">"role"</span>:<span class="jsonval">"root"</span>}
+</div></div>
+    </div>
+  </div>
+    
+  <div class="panel">
+    <div class="panel-head">
+      <span class="panel-title">Response</span>
+      <span class="panel-tabs"><span class="tab">详情</span><span class="tab">编码</span><span class="tab active">美化</span></span>
+    </div>
+    <div class="panel-body">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div><div class="ln">8</div></div>
+      <div class="code"><div class="line"><span class="proto">HTTP/1.1</span> <span class="status">405</span> Method Not Allowed</div>
+<div class="line"><span class="resh">Date</span>:<span class="resv"> Tue, 17 Nov 2026 14:57:00 GMT</span>
+<span class="resh">Server</span>:<span class="resv"> nginx/1.24.0</span>
+<span class="resh">Content-Type</span>:<span class="resv"> text/html; charset=utf-8</span>
+<span class="resh">Content-Length</span>:<span class="resv"> 180</span>
+<span class="resh">Connection</span>:<span class="resv"> keep-alive</span></div>
+<div class="blank"></div><div class="line body">&lt;!doctype html&gt;
+<span class="tag">&lt;html&gt;</span>
+<span class="tag">&lt;head&gt;</span><span class="tag">&lt;title&gt;</span>405 Not Allowed<span class="tag">&lt;/title&gt;</span><span class="tag">&lt;/head&gt;</span>
+<span class="tag">&lt;body&gt;</span><span class="tag">&lt;h1&gt;</span>405 Method Not Allowed<span class="tag">&lt;/h1&gt;</span><span class="tag">&lt;p&gt;</span>The method is not allowed for this resource.<span class="tag">&lt;/p&gt;</span><span class="tag">&lt;/body&gt;</span>
+<span class="tag">&lt;/html&gt;</span>
+</div></div>
+    </div>
+  </div>
+  </div>
+</div>
+</body></html>

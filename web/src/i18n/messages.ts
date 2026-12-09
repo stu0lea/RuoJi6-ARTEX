@@ -66,6 +66,7 @@ export const messages = {
   "nav.approvals": ["审批记录", "Approval history"],
   "nav.sandbox": ["沙箱容器", "Sandbox"],
   "nav.proxy": ["代理与出口", "Proxy & Egress"],
+  "nav.oob": ["反连服务", "OOB"],
   "nav.logs": ["日志", "Logs"],
   "nav.settings": ["系统配置", "Settings"],
   "search.placeholder": ["搜索页面与功能…", "Search pages and features…"],

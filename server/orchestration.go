@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,9 @@ func (s *Server) hostTools() ([]actool.CoreTool, map[string][]string) {
 	tools := append(s.m.HostTools(), s.orchestrationTools()...)
 	tools = append(tools, s.findingRetestTools()...)
 	tools = append(tools, s.platformTools()...) // 平台操作工具(建改 skill/工具/MCP，给 Auto 用)
+	if s.m.OOBReady() {
+		tools = append(tools, s.oobTools()...)
+	}
 	custom, err := s.customTools()
 	if err != nil {
 		log.Printf("[custom-tool] 加载失败: %v", err)
@@ -200,10 +204,10 @@ func (s *Server) delegateToTask(ctx context.Context, in json.RawMessage, pick fu
 	if s.m.Assets() != nil {
 		tsx.SetAssetStore(s.m.Assets(), s.m.Assets().Companies())
 	}
-	tsx.SetNotify(t.Notify)                  // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
+	tsx.SetNotify(t.Notify)                       // 通用唤醒（无专用回调的写操作走它；读工具为 no-op）
 	tsx.SetResumeTask(func() { s.reviveTask(t) }) // set_task_goals / add_task_intent → 把已完成/暂停的任务拉回 running
-	tsx.SetNotifyGoal(t.NotifyGoal)          // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
-	tsx.SetNotifyHint(t.NotifyHint)          // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
+	tsx.SetNotifyGoal(t.NotifyGoal)               // set_task_goals → 记一条「人新增了 N 个目标：…」触发并唤醒 planner
+	tsx.SetNotifyHint(t.NotifyHint)               // add_hint → 记一条「人新增了 N 条战略提示：…」触发并唤醒 planner
 	return pick(tsx).Call(ctx, inner, nil)
 }
 
@@ -633,6 +637,10 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 					if err := s.archiveFindingScreenshots(*f.TaskID, a.Report); err != nil {
 						return actool.Errorf("归档报告截图失败: " + err.Error()), nil
 					}
+					taskDir := filepath.Join(s.m.dir, "tasks", fmt.Sprint(*f.TaskID))
+					if missing := missingReportScreenshotRefs(taskDir, a.Report); len(missing) > 0 {
+						log.Printf("[report] finding %d references missing screenshots: %v", fid, missing)
+					}
 				}
 				if conversationID := intercept.ConvIDFromContext(ctx); conversationID > 0 {
 					if err := s.m.pg.SetFindingReportConversationID(fid, conversationID); err != nil {
@@ -715,6 +723,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedReporterAgent()             // 预置「报告撰写」agent + 工具绑定 + finding 触发器(一次性)
 	s.upgradeReporterTriggerMessage() // 老库补迁移:让 reporter 回传 evidence_version(一次性)
 	s.migrateReporterWorkflow()       // 修复旧库残留的 reproduction 工具/提示词绑定
+	s.migrateReporterEvidenceContract()
 	if s.m.pg.GetBool(settingBrowserScreenshot, defaultBrowserScreenshot) {
 		// Re-apply the opt-in after startup seeding so an existing database gets
 		// both reporter visibility and the repaired Playwright launch arguments.
@@ -725,9 +734,20 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedFindingTrafficTools() // 增加可选证据参数及只读证据工具，保留用户配置
 	s.seedFindingWorkflowTools()
 	s.seedFindingCaseTools()
+	s.seedOOBTools()
 	// 注：pentest 的默认工具绑定无需迁移——BuiltinToolSeeds 在全新初始化时就把
 	// list_assets/insert_assets/report_finding/list_findings/list_companies 连同
 	// pentest 一起 seed 好了（项目尚无旧库，不做迁移）。
+}
+
+// seedOOBTools makes the interactsh tools bindable in the tool management page.
+// They stay hidden at runtime until OOB is enabled with a server URL.
+func (s *Server) seedOOBTools() {
+	workerAgents, _ := json.Marshal([]string{"worker"})
+	for _, t := range s.oobTools() {
+		schema, _ := json.Marshal(t.InputSchema())
+		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, workerAgents)
+	}
 }
 
 // migrateReporterWorkflow repairs databases created by the short-lived
@@ -783,6 +803,61 @@ func (s *Server) migrateReporterWorkflow() {
 		}
 		log.Printf("[reporter] 已将旧 reproduction 触发器迁移为报告保存流程")
 	}
+}
+
+const reporterEvidenceCitationRule = `━━ 步骤与流量绑定（必须遵守）━━
+- 每一步只要使用了 get_finding_traffic 返回的绑定流量，就必须在该步骤的“证据来源”中明确写出“本步骤使用 binding <id>”；多个写作“binding 39、40”。页面按这些编号展示对应数据包。
+- 不得按 binding 的 position、数组顺序或流量 ID 推测步骤；没有绑定流量的步骤明确写“本步骤暂无已绑定流量”，不要挂其他步骤的数据包。`
+
+const reporterUniqueScreenshotRule = `- 只访问漏洞证据中出现的 URL，不扩大测试范围。截图文件名不要包含步骤编号，也不要自己复用或覆盖已有文件；每次调用 browser_take_screenshot 时，filename 使用 findings/screenshots/finding-<finding_id>-evidence.png 这样的占位名即可。系统会自动分配唯一文件名，并在工具结果中返回“[artex] Saved screenshot as: <path>”。
+- 必须把工具结果中返回的**精确工作区相对路径**原样写入 Markdown 图片链接，例如：![该步骤截图](findings/screenshots/finding-<finding_id>-evidence-....png)。禁止使用绝对路径、workspace://、file://，也不要自行猜测、缩写或改写文件名。图片必须放在它实际对应操作的那个“### 步骤 N”标题下面，紧跟在描述该操作的正文之后；截图拍摄顺序与报告步骤顺序不一致也没关系，以图片链接所在位置为准。若之后调整了步骤编号，不要重命名图片，只把图片链接留在正确步骤下。`
+
+// repairReporterPromptContract upgrades the two operational contracts that the
+// page and screenshot pipeline depend on, without replacing unrelated prompt
+// customizations. Old prompts encoded screenshot step numbers in filenames and
+// did not require machine-readable binding citations in step prose.
+func repairReporterPromptContract(prompt string) (string, bool) {
+	changed := false
+	lines := strings.Split(prompt, "\n")
+	for i, line := range lines {
+		if strings.Contains(line, "finding-<finding_id>-step-<n>.png") {
+			lines[i] = reporterUniqueScreenshotRule
+			changed = true
+			break
+		}
+	}
+	prompt = strings.Join(lines, "\n")
+	if !strings.Contains(prompt, "本步骤使用 binding") {
+		prompt = strings.TrimSpace(prompt) + "\n\n" + reporterEvidenceCitationRule + "\n"
+		changed = true
+	}
+	return prompt, changed
+}
+
+func (s *Server) migrateReporterEvidenceContract() {
+	const flag = "reporter_evidence_contract_v1"
+	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
+		return
+	}
+	defer func() { _ = s.m.pg.SetSetting(flag, "true") }()
+
+	reporter, err := s.m.pg.GetAgentByKey("reporter")
+	if err != nil || reporter == nil {
+		return
+	}
+	current, err := s.m.pg.CurrentPrompt(reporter.ID)
+	if err != nil || strings.TrimSpace(current) == "" {
+		return
+	}
+	next, changed := repairReporterPromptContract(current)
+	if !changed {
+		return
+	}
+	if _, err := s.m.pg.SavePrompt(reporter.ID, next, "系统迁移：唯一截图命名与步骤流量绑定", "system"); err != nil {
+		log.Printf("[reporter] 截图/流量绑定提示词迁移失败: %v", err)
+		return
+	}
+	log.Printf("[reporter] 已迁移唯一截图命名与步骤流量绑定提示词")
 }
 
 // refreshBuiltinToolSchemas propagates code schema/description changes on the

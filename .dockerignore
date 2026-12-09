@@ -18,3 +18,6 @@ bench/.env
 bench/scheduler.py
 bench/entrypoint_v2.sh
 bench/seed_v2.sh
+# 本地开发用的 Windows venv 不能进镜像：会覆盖构建时生成的 Linux venv
+mcp/*/.venv
+**/__pycache__

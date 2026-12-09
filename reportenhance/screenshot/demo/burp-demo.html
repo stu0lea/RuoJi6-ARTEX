@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#fff; font-family: "Segoe UI", "Microsoft YaHei", Consolas, monospace; }
+.wrap { display:flex; width:1240px; }
+.col { flex:1; border:1px solid #d0d0d0; border-radius:6px; overflow:hidden; }
+.col + .col { margin-left:12px; }
+.col-title { background:#f0f0f0; border-bottom:1px solid #d0d0d0; padding:6px 12px; font-size:13px; font-weight:600; color:#333; }
+.col-body { padding:12px 14px; font-family: Consolas, "Courier New", monospace; font-size:12.5px; line-height:1.65; white-space:pre-wrap; word-break:break-all; color:#1a1a1a; }
+.method { color:#e05a00; font-weight:600; }
+.url { color:#1a5fb4; }
+.proto { color:#888; }
+.status { color:#0f7b3c; font-weight:600; }
+.hname { color:#1a5fb4; font-weight:600; }
+.hval { color:#5a2d8c; }
+.body { color:#333; }
+</style></head><body>
+<div class="wrap">
+
+    <div class="col">
+      <div class="col-title">Request</div>
+      <div class="col-body">
+        <div class="line"><span class="method">GET</span> <span class="url">/</span> <span class="proto">HTTP/1.1</span></div>
+<div class="line"><span class="hname">Host</span>:<span class="hval"> baidu.com</span>
+<span class="hname">Accept-Language</span>:<span class="hval"> zh-CN,zh;q=0.9</span>
+<span class="hname">Upgrade-Insecure-Requests</span>:<span class="hval"> 1</span>
+<span class="hname">User-Agent</span>:<span class="hval"> Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36</span>
+<span class="hname">Accept</span>:<span class="hval"> text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8</span>
+<span class="hname">Sec-Fetch-Site</span>:<span class="hval"> none</span>
+<span class="hname">Sec-Fetch-Mode</span>:<span class="hval"> navigate</span>
+<span class="hname">Sec-Fetch-User</span>:<span class="hval"> ?1</span>
+<span class="hname">Sec-Fetch-Dest</span>:<span class="hval"> document</span>
+<span class="hname">Accept-Encoding</span>:<span class="hval"> gzip, deflate, br</span>
+<span class="hname">Priority</span>:<span class="hval"> u=0, i</span>
+<span class="hname">Connection</span>:<span class="hval"> keep-alive</span></div>
+
+      </div>
+    </div>
+
+    <div class="col">
+      <div class="col-title">Response</div>
+      <div class="col-body">
+        <div class="line"><span class="proto">HTTP/1.1</span> <span class="status">301</span> Moved Permanently</div>
+<div class="line"><span class="hname">Location</span>:<span class="hval"> https://www.baidu.com/</span>
+<span class="hname">Date</span>:<span class="hval"> Tue, 17 Nov 2026 14:47:56 GMT</span>
+<span class="hname">Content-Length</span>:<span class="hval"> 0</span>
+<span class="hname">Content-Type</span>:<span class="hval"> text/html; charset=utf-8</span>
+<span class="hname">Connection</span>:<span class="hval"> keep-alive</span></div>
+<div class="blank"></div><div class="line body">&lt;a href="https://www.baidu.com/"&gt;Moved Permanently&lt;/a&gt;.
+</div>
+      </div>
+    </div>
+</div>
+</body></html>

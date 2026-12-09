@@ -21,6 +21,8 @@ type ReproductionStep = {
   number: number;
   title: string;
   body: string;
+  after: string;
+  bindingIds: string[];
 };
 
 function extractSection(report: string) {
@@ -33,24 +35,195 @@ function extractSection(report: string) {
 }
 
 function withoutPacket(text: string) {
-  return text.replace(/```(?:http|bash|shell|sh|json|text)?\s*\n[\s\S]*?```/gi, "").trim();
+  // The binding disclosures below each step already render the captured raw
+  // HTTP transcript. Keep the report's own commands and payload snippets,
+  // otherwise an "输入" section that only contains a curl/bash block looks empty.
+  return text.replace(/```http[^\n]*\n[\s\S]*?```/gi, "").trim();
+}
+
+const imageLine = /^\s*!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$/;
+const captionLine = /^[-*]\s+\*\*[^\n]*\*\*[^\n]*$/;
+const evidenceLine = /\*\*证据来源[^*\n]*\*\*[：:][^\n]*/;
+
+function isScreenshotCaption(line: string) {
+  if (!captionLine.test(line.trim())) return false;
+  return !/(证据来源|操作|输入|预期结果|实际结果|结论)/.test(line);
+}
+
+const boldCaption = /^[-*]\s+\*\*(.+?)\*\*(.*)$/;
+
+function screenshotCaption(line: string) {
+  const match = line.trim().match(boldCaption);
+  if (!match) return "- **截图**：";
+  const desc = (match[1] + match[2]).replace(/[：:\s]+$/, "");
+  return desc ? `- **截图**：${desc}` : "- **截图**：";
+}
+
+// Mirrors normalizeScreenshotCaptions in report/step_packets.go: every
+// screenshot gets the same 「截图」 field, keeping a custom caption as its text.
+function normalizeScreenshotCaptions(text: string) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let fence = "";
+  let lastNonBlank = -1;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const marker = fenceMarker(trimmed);
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === "") fence = "";
+      out.push(line);
+      lastNonBlank = out.length - 1;
+      continue;
+    }
+    if (!fence && imageLine.test(line)) {
+      if (lastNonBlank < 0) {
+        out.push("- **截图**：");
+        lastNonBlank = out.length - 1;
+      } else {
+        const prev = out[lastNonBlank].trim();
+        if (isScreenshotCaption(prev)) {
+          if (!prev.includes("截图")) out[lastNonBlank] = screenshotCaption(prev);
+        } else {
+          out.push("- **截图**：");
+          lastNonBlank = out.length - 1;
+        }
+      }
+      out.push(line);
+      lastNonBlank = out.length - 1;
+      continue;
+    }
+    out.push(line);
+    if (trimmed !== "") lastNonBlank = out.length - 1;
+  }
+  return out.join("\n");
+}
+
+// Split at the first screenshot so the bound-packet disclosure can render
+// before it. A short bold caption such as "- **截图**：" stays with the image;
+// analysis that follows the image remains in `after` and keeps its order.
+function splitAtScreenshot(text: string) {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const img = lines.findIndex((line) => imageLine.test(line));
+  if (img < 0) return { body: normalized.trim(), images: "", after: "" };
+
+  let start = img;
+  let prev = img - 1;
+  while (prev >= 0 && lines[prev].trim() === "") prev--;
+  if (prev >= 0 && isScreenshotCaption(lines[prev])) start = prev;
+
+  return {
+    body: lines.slice(0, start).join("\n").trim(),
+    images: lines
+      .slice(start, img + 1)
+      .join("\n")
+      .trim(),
+    after: lines
+      .slice(img + 1)
+      .join("\n")
+      .trim(),
+  };
+}
+
+function fenceMarker(trimmed: string) {
+  const match = trimmed.match(/^(`{3,}|~{3,})/);
+  return match ? match[1] : "";
+}
+
+// Mirrors evidenceBlockEnd in report/step_packets.go: the evidence block owns
+// the evidence line plus its indented details and fenced code blocks.
+function evidenceBlockEnd(lines: string[], start: number) {
+  let end = start + 1;
+  let fence = "";
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (fence) {
+      end = i + 1;
+      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === "") fence = "";
+      continue;
+    }
+    const marker = fenceMarker(trimmed);
+    if (marker) {
+      fence = marker;
+      end = i + 1;
+      continue;
+    }
+    if (trimmed === "") continue;
+    if (/^(?: {2,}|\t)/.test(line)) {
+      end = i + 1;
+      continue;
+    }
+    break;
+  }
+  return end;
+}
+
+// Split so the bound-packet disclosure renders right after the 「证据来源」
+// block. Steps without an evidence line keep the previous screenshot anchor.
+function splitAtEvidence(text: string) {
+  const normalized = text.replace(/\r\n/g, "\n");
+  const lines = normalized.split("\n");
+  const start = lines.findIndex((line) => evidenceLine.test(line));
+  if (start >= 0) {
+    const end = evidenceBlockEnd(lines, start);
+    return {
+      body: lines.slice(0, end).join("\n").trim(),
+      after: lines.slice(end).join("\n").trim(),
+    };
+  }
+  const { body, images, after } = splitAtScreenshot(normalized);
+  return { body, after: [images, after].filter(Boolean).join("\n\n") };
+}
+
+function bindingIdsFromText(text: string): string[] {
+  // Prefer the step's explicit evidence declaration. Otherwise a comparison
+  // sentence such as "与 binding 39/40 逐字节一致" would attach #39 to a step
+  // that actually uses #40 and #42.
+  const declared = [...text.matchAll(/本步骤(?:使用|绑定|引用)[^\n]*/g)].map((match) => match[0]);
+  const evidenceLines = [...text.matchAll(/\*\*证据来源[^*\n]*\*\*[：:][^\n]*/g)].map((match) => match[0]);
+  const source = declared.length > 0 ? declared.join("\n") : evidenceLines.length > 0 ? evidenceLines.join("\n") : text;
+
+  const ids: string[] = [];
+  // Reports explicitly cite bound packets, e.g. "binding 39" or
+  // "binding 39/40". Never infer a step from binding order: capture order and
+  // report order are independent, so only the step's own prose is authoritative.
+  const groups = source.matchAll(/\bbinding\s*#?\s*(\d+(?:\s*[/、,，]\s*#?\d+)*)/gi);
+  for (const group of groups) {
+    for (const part of group[1].split(/[/、,，]/)) {
+      const id = part.replace(/#/g, "").trim();
+      if (id && !ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
 }
 
 function parseSteps(report: string, fallback: string, ui: UITranslate): ReproductionStep[] {
   const section = extractSection(report);
   if (!section) {
+    const { body, after } = splitAtEvidence(fallback.trim() || ui("screen.30041138cebbff"));
     return [
       {
         number: 1,
         title: ui("screen.e481346b5979a5"),
-        body: fallback.trim() || ui("screen.30041138cebbff"),
+        body,
+        after,
+        bindingIds: [],
       },
     ];
   }
 
-  const markers = [...section.matchAll(/^\s*(?:###\s*)?(?:步骤\s*)?(\d+)[.、:：)）]\s*(.+)$/gim)];
+  // Prefer the canonical "### 步骤 N" headings. Only fall back to loose numbered
+  // lines when a legacy report has no canonical headings, otherwise ordinary
+  // numbered prose inside a step can be mistaken for a new step.
+  let markers = [...section.matchAll(/^\s*###\s*步骤\s*(\d+)\s*[：:、.．]\s*(.+)$/gim)];
   if (markers.length === 0) {
-    return [{ number: 1, title: ui("screen.95454d7e6d0dea"), body: withoutPacket(section) }];
+    markers = [...section.matchAll(/^\s*(?:###\s*)?(?:步骤\s*)?(\d+)[.、:：)）]\s*(.+)$/gim)];
+  }
+  if (markers.length === 0) {
+    const { body, after } = splitAtEvidence(normalizeScreenshotCaptions(withoutPacket(section)));
+    return [{ number: 1, title: ui("screen.95454d7e6d0dea"), body, after, bindingIds: [] }];
   }
 
   return markers.map((marker, index) => {
@@ -59,10 +232,14 @@ function parseSteps(report: string, fallback: string, ui: UITranslate): Reproduc
     const raw = section.slice(start, end).trim();
     const firstLine = marker[2].trim();
     const rest = raw.slice(marker[0].length).trim();
+    const cleaned = normalizeScreenshotCaptions(withoutPacket(rest));
+    const { body, after } = splitAtEvidence(cleaned);
     return {
       number: Number(marker[1]),
       title: firstLine,
-      body: withoutPacket(rest),
+      body,
+      after,
+      bindingIds: bindingIdsFromText(cleaned),
     };
   });
 }
@@ -100,13 +277,15 @@ function formatCapturedAt(value: number | string | null | undefined, ui: UITrans
   }).format(date);
 }
 
-function PacketDisclosure({
+function BindingPacket({
   findingId,
   bindingId,
+  binding,
   contextTask,
 }: {
   findingId: string;
-  bindingId?: string;
+  bindingId: string;
+  binding?: FindingTrafficBinding;
   contextTask?: string;
 }) {
   const { ui } = useUITranslation();
@@ -134,10 +313,6 @@ function PacketDisclosure({
       active = false;
     };
   }, [bindingId, contextTask, detail, findingId, open]);
-
-  if (!bindingId) {
-    return <p className="mt-3 border-t pt-3 text-xs text-muted-foreground">{ui("screen.8aa9c9a7dc4c02")}</p>;
-  }
 
   async function sendToRepeater() {
     if (!detail) return;
@@ -183,7 +358,7 @@ function PacketDisclosure({
   }
 
   return (
-    <div className="mt-3 border-t pt-3">
+    <div className="rounded-md border bg-background/60 px-3 py-2.5">
       <div className="flex flex-wrap gap-2">
         <Button
           type="button"
@@ -194,8 +369,9 @@ function PacketDisclosure({
           onClick={() => setOpen((current) => !current)}
         >
           {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-          {open ? ui("screen.fe18eeee986d6a") : ui("screen.99a9b4decc0e7c")}
+          {open ? ui("screen.fe18eeee986d6a") : ui("screen.99a9b4decc0e7c")} #{bindingId}
         </Button>
+        {binding ? <Badge variant="secondary">{binding.role}</Badge> : null}
         {open && detail ? (
           <Button
             type="button"
@@ -263,6 +439,47 @@ function PacketDisclosure({
   );
 }
 
+function PacketDisclosure({
+  findingId,
+  bindingIds,
+  bindings,
+  contextTask,
+}: {
+  findingId: string;
+  bindingIds: string[];
+  bindings?: FindingTrafficBinding[];
+  contextTask?: string;
+}) {
+  const { ui } = useUITranslation();
+
+  if (!bindings) {
+    return (
+      <div className="mt-3 flex items-center gap-2 text-muted-foreground text-xs">
+        <LoaderCircleIcon className="size-3.5 animate-spin" />
+        {ui("screen.a993c010d63607")}
+      </div>
+    );
+  }
+
+  if (bindingIds.length === 0) {
+    return <p className="mt-3 text-muted-foreground text-xs">{ui("screen.8aa9c9a7dc4c02")}</p>;
+  }
+
+  return (
+    <div className="mt-3 space-y-2">
+      {bindingIds.map((bindingId) => (
+        <BindingPacket
+          key={bindingId}
+          findingId={findingId}
+          bindingId={bindingId}
+          binding={bindings.find((item) => item.id === bindingId)}
+          contextTask={contextTask}
+        />
+      ))}
+    </div>
+  );
+}
+
 export function FindingReproductionPanel({ finding, contextTask }: { finding: Finding; contextTask?: string }) {
   const { ui } = useUITranslation();
 
@@ -313,8 +530,7 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
             <Markdown text={`## ${section.heading}\n\n${section.content}`} />
           </div>
         ))}
-        {steps.map((step, index) => {
-          const binding = traffic?.find((item) => item.position === index) ?? traffic?.[index];
+        {steps.map((step) => {
           return (
             <div key={`${step.number}-${step.title}`} className="relative rounded-lg border bg-background p-4">
               <div className="min-w-0">
@@ -328,7 +544,13 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
                   </div>
                 </div>
                 {step.body ? <Markdown text={step.body} /> : null}
-                <PacketDisclosure findingId={finding.id} bindingId={binding?.id} contextTask={contextTask} />
+                <PacketDisclosure
+                  findingId={finding.id}
+                  bindingIds={step.bindingIds}
+                  bindings={traffic}
+                  contextTask={contextTask}
+                />
+                {step.after ? <Markdown text={step.after} /> : null}
               </div>
             </div>
           );

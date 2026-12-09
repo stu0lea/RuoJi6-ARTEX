@@ -1,6 +1,7 @@
 package server
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,9 @@ import (
 	"github.com/Autumn-27/artex/internal/sandbox"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
+	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/report"
+	"github.com/Autumn-27/artex/reportenhance"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -238,7 +241,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 				t += `
 
 【报告步骤截图已开启】
-				报告撰写时，针对每个复现步骤中真实出现且仍可访问的 HTTP 页面，使用 browser MCP 的 browser_navigate 和 browser_take_screenshot 截取页面证据。只导航到漏洞证据中出现的目标 URL，不要自行扩大测试范围。将截图保存到当前工作目录下的 findings/screenshots/ 目录，文件名使用 finding-<finding_id>-step-<n>.png；确认文件存在后，在对应步骤中**统一使用工作区相对路径**加入 Markdown 图片：![步骤 <n> 截图](findings/screenshots/finding-<finding_id>-step-<n>.png)。禁止使用绝对路径、workspace://、file://，也不要混用相对路径和绝对路径；报告中所有截图都必须使用这一种格式。截图失败时如实写明，不要用占位图或把截图描述冒充图片。`
+				报告撰写时，针对每个复现步骤中真实出现且仍可访问的 HTTP 页面，使用 browser MCP 的 browser_navigate 和 browser_take_screenshot 截取页面证据。沙箱内运行的是有头 Chromium，系统会把 browser_take_screenshot 升级为真实浏览器窗口截图（包含标签栏和地址栏），无需额外调用其他截图工具，也不要使用元素截图或伪造浏览器外框。只导航到漏洞证据中出现的目标 URL，不要自行扩大测试范围。截图文件名不要包含步骤编号，也不要自己复用或覆盖已有文件；每次调用 browser_take_screenshot 时，filename 使用 findings/screenshots/finding-<finding_id>-evidence.png 这样的占位名即可，系统会自动分配唯一文件名，并在工具结果中返回“[artex] Saved screenshot as: <path>”。必须把工具结果中返回的**精确工作区相对路径**原样写入 Markdown 图片链接，例如：![该步骤截图](findings/screenshots/finding-<finding_id>-evidence-....png)；禁止使用绝对路径、workspace://、file://，也不要自行猜测、缩写或改写文件名。图片必须放在它实际对应操作的那个“### 步骤 N”标题下面，紧跟在描述该操作的正文之后；截图拍摄顺序与报告步骤顺序不一致也没关系，以图片链接所在位置为准；若之后调整了步骤编号，不要重命名图片，只把图片链接留在正确步骤下。截图失败时如实写明，不要用占位图或把截图描述冒充图片。若证据本身就是 JSON 接口响应，直接截该接口 URL 即可：系统会在截图前自动展开 Chromium 原生的 Pretty-print（仅对 application/json 页面、且尚未展开时生效），不要自己勾选、改写响应为 HTML 或另造展示页；原始 JSON 仍以代码块原样写入报告。`
 			}
 			return t, true
 		}
@@ -351,6 +354,7 @@ func (s *Server) Close() {
 		}
 	}
 }
+
 // Restored deadline and worker loops must inherit the same context as new tasks,
 // including the side-question checkpoint publisher installed during startup.
 func (s *Server) restoreTaskRuntimes() {
@@ -982,6 +986,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/generate-report", s.generateFindingReport)
+	mux.HandleFunc("POST /api/tasks/{id}/report/docx", s.startDocxReport)
+	mux.HandleFunc("GET /api/tasks/{id}/report/docx/status", s.docxStatus)
+	mux.HandleFunc("GET /api/tasks/{id}/report/docx/download", s.downloadDocx)
 	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
 	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
 	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
@@ -1041,6 +1048,12 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
+	mux.HandleFunc("GET /api/oob/interactions", s.listOOBInteractions)
+	mux.HandleFunc("POST /api/settings/interactsh/test", s.testInteractsh)
+	mux.HandleFunc("GET /api/settings/interactsh/params", s.getInteractshDeployParams)
+	mux.HandleFunc("PUT /api/settings/interactsh/params", s.putInteractshDeployParams)
+	mux.HandleFunc("POST /api/settings/interactsh/ssh/test", s.testInteractshSSH)
+	mux.HandleFunc("POST /api/settings/interactsh/deploy", s.deployInteractsh)
 	// 漏洞 IM 推送。渠道是「多实例 + 各自过滤规则」的资源，因此独立成一组
 	// REST 接口，而不是塞进扁平的 /api/settings 键值里。
 	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
@@ -1226,7 +1239,7 @@ func (s *Server) Handler() http.Handler {
 	// /api/* goes through CORS + JWT; everything else is served by the embedded
 	// frontend (no JWT required; the optional Basic Auth gate wraps both). With the
 	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
+	api := logAPIErrors(cors(s.requireAuth(mux)))
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.Handle("/", s.webuiHandler())
@@ -1238,6 +1251,7 @@ func (s *Server) Handler() http.Handler {
 	top.Handle("/", s.requireBasicAuth(root))
 	return s.blockSandboxAdminAccess(top)
 }
+
 // --- handlers ---
 
 // health requires the optional Basic Auth gate but no admin JWT, and exposes no application fingerprints.
@@ -2051,7 +2065,7 @@ type createTaskReq struct {
 	WorkerCount          int              `json:"worker_count,omitempty"`     // 本任务 Worker 数;0/省略=用全局默认;上限50
 	// InterceptRules 任务级资产拦截/允许规则(创建时录入,存 task_intercept_rules,不进全局表)。
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules,omitempty"`
-	ProxyRoute *ProxyRouteInput `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
+	ProxyRoute     *ProxyRouteInput       `json:"proxy_route,omitempty"` // 任务容器出口代理配置(inherit/direct/pool/proxy)
 }
 
 // taskCreateError is a rejected task creation: an HTTP-style status plus a
@@ -2868,7 +2882,8 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer os.RemoveAll(stage)
-	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, format == "md-zip"); err != nil {
+	copyBodies := format == "md-zip" || format == "md-single" || format == "docx-single" || format == "docx-zip"
+	if err = s.evidenceStore().StageFindingsExport(r.Context(), fs, stage, copyBodies); err != nil {
 		evidenceError(w, err)
 		return
 	}
@@ -2892,7 +2907,11 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 	switch format {
 	case "md-single":
 		setDownload("text/markdown; charset=utf-8", "findings-"+stamp+".md")
-		_, _ = w.Write([]byte(report.FindingsMarkdown(fs, now)))
+		_, _ = w.Write([]byte(report.FindingsMarkdownWith(fs, now, report.MarkdownOptions{
+			IncludeEvidence:       true,
+			IncludeTrafficSummary: true,
+			Inline:                packetInline(stage),
+		})))
 	case "md-zip":
 		path := filepath.Join(stage, "findings.zip")
 		if err := buildFindingsEvidenceZip(path, fs, stage, now, s.m.dir); err != nil {
@@ -2924,9 +2943,75 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(out)
+	case "docx-single":
+		setDownload("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "findings-"+stamp+".docx")
+		out, err := reportenhance.Generate(r.Context(), reportenhance.GenerateOptions{
+			Date:   now.Format("2006年1月2日"),
+			Inline: packetInline(stage),
+		}, resolveFindingScreenshotLinks(fs, s.m.dir), s.m.dir)
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		_, _ = w.Write(out)
+		return
+
+	case "docx-zip":
+		setDownload("application/zip", "findings-"+stamp+".zip")
+		zw := zip.NewWriter(w)
+		for _, f := range fs {
+			workspaceDir := s.m.dir
+			if f.TaskID != nil {
+				workspaceDir = filepath.Join(s.m.dir, "tasks", strconv.FormatInt(*f.TaskID, 10))
+			}
+			out, err := reportenhance.GenerateSingle(r.Context(), f, now, workspaceDir, packetInline(stage))
+			if err != nil {
+				zw.Close()
+				writeErr(w, 500, err.Error())
+				return
+			}
+			name := strings.TrimSuffix(report.FindingFilename(f), ".md") + ".docx"
+			wf, _ := zw.Create(name)
+			_, _ = wf.Write(out)
+		}
+		zw.Close()
+		return
+
 	default:
 		writeErr(w, 400, "bad format: "+format)
 	}
+}
+
+// resolveFindingScreenshotLinks 把每条漏洞报告里的相对截图路径改写为该任务
+// 工作目录下的绝对路径，避免跨任务汇总 Word 时图片因基准目录不同被丢弃。
+func resolveFindingScreenshotLinks(fs []*db.DBFinding, dataDir string) []*db.DBFinding {
+	out := make([]*db.DBFinding, 0, len(fs))
+	for _, f := range fs {
+		workspaceDir := dataDir
+		if f.TaskID != nil {
+			workspaceDir = filepath.Join(dataDir, "tasks", strconv.FormatInt(*f.TaskID, 10))
+		}
+		rep := strings.TrimSpace(f.Report)
+		if rep == "" || !screenshotMarkdownLink.MatchString(rep) {
+			out = append(out, f)
+			continue
+		}
+		cp := *f
+		cp.Report = screenshotMarkdownLink.ReplaceAllStringFunc(rep, func(m string) string {
+			sub := screenshotMarkdownLink.FindStringSubmatch(m)
+			raw := sub[2]
+			if strings.HasPrefix(raw, "http://") || strings.HasPrefix(raw, "https://") || filepath.IsAbs(raw) {
+				return m
+			}
+			p := filepath.Join(workspaceDir, filepath.FromSlash(raw))
+			if _, err := os.Stat(p); err != nil {
+				return m
+			}
+			return "![" + sub[1] + "](" + filepath.ToSlash(p) + ")"
+		})
+		out = append(out, &cp)
+	}
+	return out
 }
 
 func findingProvenanceInTask(contextTask *Task, findingTaskID *int64) (sourceTaskID string, inherited, allowed bool) {
@@ -4077,14 +4162,14 @@ func (s *Server) getTraffic(w http.ResponseWriter, r *http.Request) {
 		count = matched
 	}
 	writeJSON(w, 200, map[string]any{
-		"enabled":   s.m.TrafficEnabled(), // reflect the capture toggle
+		"enabled":             s.m.TrafficEnabled(), // reflect the capture toggle
 		"store_error_traffic": s.storeErrorTrafficEnabled(),
-		"proxy":     s.m.ProxyAddr(),
-		"count":     count,   // total recorded (unfiltered)
-		"total":     matched, // rows matching the current filter (for pagination)
-		"page":      page,
-		"size":      size,
-		"exchanges": trafficDTOs(ex),
+		"proxy":               s.m.ProxyAddr(),
+		"count":               count,   // total recorded (unfiltered)
+		"total":               matched, // rows matching the current filter (for pagination)
+		"page":                page,
+		"size":                size,
+		"exchanges":           trafficDTOs(ex),
 	})
 }
 
@@ -4263,6 +4348,7 @@ func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
 	concOn, concLimit := s.m.ConcurrencyLimit()
+	oobOn, oobServer, oobToken := s.m.Interactsh()
 	if concLimit == 0 {
 		concLimit = defaultConcurrencyLimit // 关闭时也回显一个合理默认值给 UI
 	}
@@ -4283,6 +4369,11 @@ func (s *Server) settingsPayload() map[string]any {
 		"brave_key_set":                        strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":                       strings.TrimSpace(tavilyKey) != "",
 		"deepseek_search_key_set":              s.m.deepSeekSearchKey() != "",
+		"interactsh_enabled":                   oobOn,
+		"interactsh_server":                    oobServer,
+		"interactsh_http_port":                 s.m.OOBHTTPPort(),
+		"interactsh_max_tokens":                s.m.OOBMaxTokensPerTask(),
+		"interactsh_token_set":                 strings.TrimSpace(oobToken) != "",
 		"web_search_proxy":                     maskSecrets(proxy),             // 独立出口代理(http/https/socks5)，空=直连
 		"global_proxy":                         maskSecrets(s.m.GlobalProxy()), // 全局出口代理(http/https/socks5)，所有目标流量走它，空=直连
 		"proxy_pool":                           func() []ProxyPoolEntry { e, _, _ := s.m.ProxyPoolSnapshot(); return e }(),
@@ -4418,6 +4509,12 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		NotifyEnabled    *bool   `json:"notify_enabled"`
 		NotifyBaseURL    *string `json:"notify_public_base_url"`
 		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
+		// 带外回调(OAST)。Token 省略=保持不变，""=清除。
+		InteractshEnabled   *bool   `json:"interactsh_enabled"`
+		InteractshServer    *string `json:"interactsh_server"`
+		InteractshToken     *string `json:"interactsh_token"`
+		InteractshHTTPPort  *int    `json:"interactsh_http_port"`
+		InteractshMaxTokens *int    `json:"interactsh_max_tokens"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, 400, err.Error())
@@ -4560,6 +4657,40 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// Pinned tasks' planner/worker and per-profile chat agents hold providers
 		// built under the OLD switch state — drop them so they pick up the new one.
 		s.invalidateProfileAgents()
+	}
+	if req.InteractshEnabled != nil || req.InteractshServer != nil || req.InteractshToken != nil ||
+		req.InteractshHTTPPort != nil || req.InteractshMaxTokens != nil {
+		curOn, curServer, _ := s.m.Interactsh()
+		on, serverURL := curOn, curServer
+		if req.InteractshEnabled != nil {
+			on = *req.InteractshEnabled
+		}
+		if req.InteractshServer != nil {
+			normalized, err := oob.NormalizeServerURL(*req.InteractshServer)
+			if err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+			serverURL = normalized
+		}
+		if on && serverURL == "" {
+			writeErr(w, 400, "开启带外回调前请先填写 interactsh 服务器地址")
+			return
+		}
+		if req.InteractshHTTPPort != nil && (*req.InteractshHTTPPort < 0 || *req.InteractshHTTPPort > 65535) {
+			writeErr(w, 400, "HTTP 回调端口必须在 0-65535 之间（0 表示跟随服务端端口）")
+			return
+		}
+		if req.InteractshMaxTokens != nil &&
+			(*req.InteractshMaxTokens < 1 || *req.InteractshMaxTokens > oob.MaxTokensPerTaskLimit) {
+			writeErr(w, 400, fmt.Sprintf("每任务子域名上限必须在 1-%d 之间", oob.MaxTokensPerTaskLimit))
+			return
+		}
+		if err := s.m.SetInteractsh(on, serverURL, req.InteractshToken, req.InteractshHTTPPort, req.InteractshMaxTokens); err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		changed = true // OOB 工具是否注入由该配置决定 → 重建 agent
 	}
 	if req.TaskIntelligence != nil || req.CredentialAgent != nil || req.CredentialTraffic != nil {
 		if err := s.m.pg.SetIntelligenceSettings(r.Context(), req.TaskIntelligence, req.CredentialAgent, req.CredentialTraffic); err != nil {

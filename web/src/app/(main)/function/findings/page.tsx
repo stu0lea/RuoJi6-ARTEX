@@ -283,7 +283,7 @@ export default function FindingsPage() {
   // 导出弹窗状态:范围(当前筛选/全部/选中) × 格式(md 单文件/md 分文件 zip/csv/json)。
   const [exportOpen, setExportOpen] = React.useState(false);
   const [exportScope, setExportScope] = React.useState<"filtered" | "all" | "selected">("filtered");
-  const [exportFormat, setExportFormat] = React.useState<"md-single" | "md-zip" | "csv" | "json">("md-single");
+  const [exportFormat, setExportFormat] = React.useState<"md-single" | "md-zip" | "csv" | "json" | "docx-single" | "docx-zip">("md-single");
   const [includeOriginals, setIncludeOriginals] = React.useState(false);
   const [reviewing, setReviewing] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
@@ -1512,6 +1512,12 @@ export default function FindingsPage() {
                 </label>
                 <label htmlFor="export-format-json" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-json" value="json" /> {ui("punctuation.5432cbf694")}
+                </label>
+                <label htmlFor="export-format-docx-single" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-docx-single" value="docx-single" /> Word 汇总报告（单个）
+                </label>
+                <label htmlFor="export-format-docx-zip" className="flex items-center gap-2 text-sm">
+                  <RadioGroupItem id="export-format-docx-zip" value="docx-zip" /> Word 分文件（一漏洞一 .docx，打包 .zip）
                 </label>
               </RadioGroup>
             </div>

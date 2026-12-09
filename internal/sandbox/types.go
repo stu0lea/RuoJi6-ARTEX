@@ -33,6 +33,10 @@ const (
 // ContainerWorkDir is the canonical workspace mount point inside every sandbox container.
 const ContainerWorkDir = "/workspace"
 
+// ContainerDisplay is the virtual X11 display provided by the sandbox image so
+// Playwright can run headed Chromium for real browser-window screenshots.
+const ContainerDisplay = ":99"
+
 // ContainerCACertPath is where the recording MITM proxy CA cert is mounted read-only.
 const ContainerCACertPath = "/etc/artex/ca.crt"
 

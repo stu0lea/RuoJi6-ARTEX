@@ -56,6 +56,11 @@ import type {
   FindingTraffic,
   FindingTrafficDetail,
   IntelligencePage,
+  InteractshConnectionTestResult,
+  InteractshDeployParams,
+  InteractshDeployPayload,
+  InteractshDeployResult,
+  InteractshSSHTestResult,
   IntentAsset,
   InterceptApprovalFilter,
   InterceptApprovalPage,
@@ -82,6 +87,7 @@ import type {
   NotificationDelivery,
   NotificationFilter,
   NotificationMeta,
+  OOBInteraction,
   PromptVar,
   PromptVersion,
   ProxyPoolEntry,
@@ -1028,7 +1034,7 @@ export const api = {
   // exportFindings 触发发现页导出并下载文件。scope=selected 时传 ids(finding_id 列表);
   // scope=filtered 时传当前筛选(沿用 FindingQuery 的筛选字段);scope=all 忽略筛选。
   exportFindings: async (opts: {
-    format: "md-single" | "md-zip" | "csv" | "json";
+    format: "md-single" | "md-zip" | "csv" | "json" | "docx-single" | "docx-zip";
     scope: "filtered" | "all" | "selected";
     filters?: Omit<FindingQuery, "page" | "pageSize">;
     ids?: string[];
@@ -1070,6 +1076,29 @@ export const api = {
       `/exploration/findings/${encodeURIComponent(id)}/generate-report`,
       {},
     ),
+  reportDocxStart: (id: string) =>
+    post<{ state: string }>(`/tasks/${encodeURIComponent(id)}/report/docx`, {}),
+  reportDocxStatus: (id: string) =>
+    get<{ state: string; error?: string }>(
+      `/tasks/${encodeURIComponent(id)}/report/docx/status`,
+    ),
+  downloadReportDocx: async (id: string) => {
+    const token = getToken();
+    const r = await apiFetch(`/api/tasks/${encodeURIComponent(id)}/report/docx/download`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!r.ok) throw new Error(`下载失败: ${r.status}`);
+    const disp = r.headers.get("Content-Disposition") ?? "";
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = downloadFilename(disp, `report-${id}.docx`);
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
   findingTraffic: (id: string, contextTask?: string) =>
     get<FindingTraffic>(
       `/exploration/findings/${id}/traffic${contextTask ? `?context_task=${encodeURIComponent(contextTask)}` : ""}`,
@@ -1388,6 +1417,21 @@ export const api = {
     tavily_search_api_key?: string;
     deepseek_search_api_key?: string;
   }) => post<{ ok: boolean; error?: string; count?: number; backend?: string }>(`/settings/web-search/test`, patch),
+  testInteractsh: (patch: {
+    interactsh_server?: string;
+    interactsh_token?: string;
+    interactsh_http_port?: number;
+  }) => post<InteractshConnectionTestResult>(`/settings/interactsh/test`, patch),
+  testInteractshSSH: (payload: InteractshDeployPayload) =>
+    post<InteractshSSHTestResult>(`/settings/interactsh/ssh/test`, payload),
+  interactshDeployParams: () =>
+    get<{ params: InteractshDeployParams }>(`/settings/interactsh/params`).then((r) => r.params),
+  saveInteractshDeployParams: (params: InteractshDeployParams) =>
+    put<{ params: InteractshDeployParams }>(`/settings/interactsh/params`, params).then((r) => r.params),
+  deployInteractsh: (payload: InteractshDeployPayload) =>
+    post<InteractshDeployResult>(`/settings/interactsh/deploy`, payload),
+  oobInteractions: (limit = 200) =>
+    get<{ items: OOBInteraction[] }>(`/oob/interactions?limit=${limit}`).then((r) => arr(r.items)),
 
   // global_proxy 传空=测直连；probe_url 省略=已保存地址，空串=默认，非空=临时覆盖。
   testEgressProxy: (patch: { global_proxy?: string; probe_url?: string; resume?: boolean }) =>

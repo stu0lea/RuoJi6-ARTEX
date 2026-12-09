@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#d9d9d9; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+.wrap { width:1180px; background:#d9d9d9; padding:10px; }
+.toolbar { display:flex; align-items:center; gap:8px; padding:6px 10px; background:#f2f2f2; border:1px solid #c8c8c8; border-radius:4px; margin-bottom:8px; }
+.btn { padding:4px 16px; font-size:12px; border-radius:3px; }
+.btn.send { background:#ff6e22; color:#fff; font-weight:600; }
+.btn.ghost { background:#fff; color:#333; border:1px solid #c8c8c8; }
+.btn.blue { background:#fff; color:#1a5fb4; border:1px solid #9db8d4; }
+.arrow { font-size:12px; color:#555; padding:2px 6px; }
+.urlbox { flex:1; font-size:12px; color:#555; background:#fff; border:1px solid #c8c8c8; border-radius:3px; padding:4px 8px; }
+.cols { display:flex; gap:8px; }
+.panel { flex:1; background:#fff; border:1px solid #c8c8c8; border-radius:4px; overflow:hidden; }
+.phead { display:flex; align-items:center; gap:10px; padding:4px 10px; background:#f2f2f2; border-bottom:1px solid #d8d8d8; }
+.ptitle { font-size:12px; font-weight:600; color:#333; }
+.ptabs { margin-left:auto; display:flex; gap:14px; }
+.tab { font-size:12px; color:#666; padding:3px 2px; border-bottom:2px solid transparent; }
+.tab.act { color:#ff6e22; border-bottom-color:#ff6e22; font-weight:600; }
+.pbody { display:flex; font-family: Consolas, "Courier New", monospace; font-size:12.5px; line-height:1.5; }
+.gutter { padding:6px 0; text-align:right; color:#b0b0b0; border-right:1px solid #e8e8e8; min-width:30px; user-select:none; background:#fafafa; }
+.gutter .ln { padding:0 7px; }
+.code { padding:6px 16px 6px 11px; color:#222; flex:1; min-width:0; }
+.row { min-height:1.5em; word-wrap:break-word; overflow-wrap:break-word; }
+.m { color:#e53935; font-weight:700; }
+.status { color:#e53935; font-weight:700; }
+.hn { color:#222; font-weight:600; }
+.hv { color:#333; }
+.tagname { color:#1a5fb4; }
+.tagclose { color:#7c4dff; }
+.attr { color:#1a5fb4; }
+.attrval { color:#1a5fb4; }
+.t { color:#222; }
+.body { color:#222; }
+.blank { height:1em; }
+</style></head><body>
+<div class="wrap">
+  <div class="toolbar">
+    <span class="btn send">发送</span>
+    <span class="btn ghost">取消</span>
+    <span class="arrow">&lt;</span><span class="arrow">&gt;</span>
+    <span class="urlbox">https://baidu.com/</span>
+    <span class="btn blue">跟随重定向</span>
+    <span class="btn ghost">⚙</span>
+  </div>
+  <div class="cols">
+    
+  <div class="panel">
+    <div class="phead">
+      <span class="ptitle">请求</span>
+      <span class="ptabs"><span class="tab act">美化</span><span class="tab">Raw</span><span class="tab">Hex</span></span>
+    </div>
+    <div class="pbody">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div><div class="ln">8</div><div class="ln">9</div><div class="ln">10</div><div class="ln">11</div><div class="ln">12</div><div class="ln">13</div></div>
+      <div class="code"><div class="row"><span class="m">GET</span> <span class="t">/</span> <span class="t">HTTP/1.1</span></div>
+<div class="row"><span class="hn">Host</span>:<span class="hv"> baidu.com</span></div>
+<div class="row"><span class="hn">Accept-Language</span>:<span class="hv"> zh-CN,zh;q=0.9</span></div>
+<div class="row"><span class="hn">Upgrade-Insecure-Requests</span>:<span class="hv"> 1</span></div>
+<div class="row"><span class="hn">User-Agent</span>:<span class="hv"> Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36</span></div>
+<div class="row"><span class="hn">Accept</span>:<span class="hv"> text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8</span></div>
+<div class="row"><span class="hn">Sec-Fetch-Site</span>:<span class="hv"> none</span></div>
+<div class="row"><span class="hn">Sec-Fetch-Mode</span>:<span class="hv"> navigate</span></div>
+<div class="row"><span class="hn">Sec-Fetch-User</span>:<span class="hv"> ?1</span></div>
+<div class="row"><span class="hn">Sec-Fetch-Dest</span>:<span class="hv"> document</span></div>
+<div class="row"><span class="hn">Accept-Encoding</span>:<span class="hv"> gzip, deflate, br</span></div>
+<div class="row"><span class="hn">Priority</span>:<span class="hv"> u=0, i</span></div>
+<div class="row"><span class="hn">Connection</span>:<span class="hv"> keep-alive</span></div></div>
+    </div>
+  </div>
+    
+  <div class="panel">
+    <div class="phead">
+      <span class="ptitle">响应</span>
+      <span class="ptabs"><span class="tab act">美化</span><span class="tab">Raw</span><span class="tab">Hex</span><span class="tab">页面渲染</span></span>
+    </div>
+    <div class="pbody">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div><div class="ln">8</div><div class="ln">9</div><div class="ln">10</div></div>
+      <div class="code"><div class="row"><span class="status">HTTP/1.1 301 Moved Permanently</span></div>
+<div class="row"><span class="hn">Location</span>:<span class="hv"> https://www.baidu.com/</span></div>
+<div class="row"><span class="hn">Date</span>:<span class="hv"> Tue, 17 Nov 2026 15:04:42 GMT</span></div>
+<div class="row"><span class="hn">Content-Type</span>:<span class="hv"> text/html; charset=utf-8</span></div>
+<div class="row"><span class="hn">Content-Length</span>:<span class="hv"> 57</span></div>
+<div class="row blank"></div>
+<div class="row">&lt;<span class="tagname">a</span> <span class="attr">href</span>=<span class="attrval">"https://www.baidu.com/"</span>></div>
+<div class="row">  Moved Permanently</div>
+<div class="row">&lt;/<span class="tagclose">a</span>>.</div>
+<div class="row blank"></div></div>
+    </div>
+  </div>
+  </div>
+</div>
+</body></html>

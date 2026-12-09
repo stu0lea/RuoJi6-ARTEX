@@ -1,0 +1,50 @@
+# Interactsh 服务端（独立部署，与主 docker-compose.yml 互不影响）。
+#
+# 用法：
+#   cp .env.interactsh.example .env.interactsh
+#   # 编辑 .env.interactsh：域名、公网 IP、Token
+#   docker compose -f docker-compose.interactsh.yml --env-file .env.interactsh up -d
+#   docker compose -f docker-compose.interactsh.yml --env-file .env.interactsh logs -f
+#   docker compose -f docker-compose.interactsh.yml --env-file .env.interactsh down
+#
+# 部署前提：域名的 NS 记录已委派到本服务器，且公网放行 TCP/UDP 53、
+# INTERACTSH_HTTP_PORT（默认 8090，映射到容器 80）和 INTERACTSH_HTTPS_PORT
+# （默认 65443；域名未备案时 443 会被拦截，改用非标端口）。
+services:
+  interactsh:
+    image: ${INTERACTSH_IMAGE:-projectdiscovery/interactsh-server:v1.4.1}
+    container_name: artex-interactsh
+    command:
+      - "-domain"
+      - "${INTERACTSH_DOMAIN:?请先在 .env.interactsh 设置 INTERACTSH_DOMAIN}"
+      - "-ip"
+      - "${INTERACTSH_PUBLIC_IP:?请先在 .env.interactsh 设置 INTERACTSH_PUBLIC_IP}"
+      - "-token"
+      - "${INTERACTSH_TOKEN:?请先在 .env.interactsh 设置 INTERACTSH_TOKEN}"
+      - "-listen-ip"
+      - "0.0.0.0"
+      - "-skip-acme=${INTERACTSH_SKIP_ACME:-false}"
+      - "-https-port=${INTERACTSH_HTTPS_PORT:-65443}"
+      - "-disk"
+      - "-disk-path"
+      - "/data"
+      - "-disable-update-check"
+    ports:
+      - "${INTERACTSH_BIND_IP:-0.0.0.0}:53:53/udp"
+      - "${INTERACTSH_BIND_IP:-0.0.0.0}:53:53/tcp"
+      - "${INTERACTSH_BIND_IP:-0.0.0.0}:${INTERACTSH_HTTP_PORT:-8090}:80"
+      - "${INTERACTSH_BIND_IP:-0.0.0.0}:${INTERACTSH_HTTPS_PORT:-65443}:${INTERACTSH_HTTPS_PORT:-65443}"
+      # 需要邮件类 OAST 时再取消注释（并确认云安全组已放行）：
+      # - "${INTERACTSH_BIND_IP:-0.0.0.0}:25:25"
+      # - "${INTERACTSH_BIND_IP:-0.0.0.0}:587:587"
+      # - "${INTERACTSH_BIND_IP:-0.0.0.0}:465:465"
+    volumes:
+      - "${INTERACTSH_DATA_DIR:-./data/interactsh}:/data"
+      # 复用 ACME 证书，避免容器重建后重复申请。
+      - "${INTERACTSH_DATA_DIR:-./data/interactsh}/certmagic:/root/.local/share/certmagic"
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "3"

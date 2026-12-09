@@ -1009,6 +1009,13 @@ export interface TrafficHost {
 
 // ---- App settings (runtime toggles) ----
 export interface Settings {
+  interactsh_enabled?: boolean;
+  interactsh_server?: string;
+  interactsh_http_port?: number;
+  interactsh_https_port?: number;
+  interactsh_token?: string;
+  interactsh_max_tokens?: number;
+  interactsh_token_set?: boolean;
   traffic_capture: boolean;
   /** 是否向可见 Agent 暴露浏览器 MCP 的截图工具。默认开启。 */
   browser_screenshot_enabled?: boolean;
@@ -2362,4 +2369,94 @@ export interface AnnualReport {
   arsenal: AnnualArsenalStats;
   traffic: AnnualTrafficStats;
   rhythm: AnnualRhythmStats;
+}
+
+
+export interface InteractshDeployPayload {
+  ssh_host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_password: string;
+  ssh_private_key: string;
+  ssh_passphrase: string;
+  ssh_auth_mode?: "password" | "key";
+  host_key_fingerprint: string;
+  domain: string;
+  public_ip: string;
+  token: string;
+  remote_dir: string;
+  image: string;
+  bind_ip: string;
+  skip_acme: boolean;
+  https_port: number;
+  http_port: number;
+}
+
+// Non-secret subset of the deploy form persisted by the backend.
+export interface InteractshDeployParams {
+  ssh_host: string;
+  ssh_port: number;
+  ssh_user: string;
+  ssh_auth_mode: "password" | "key";
+  domain: string;
+  public_ip: string;
+  remote_dir: string;
+  image: string;
+  bind_ip: string;
+  skip_acme: boolean;
+  https_port: number;
+  http_port: number;
+}
+
+export interface InteractshSSHTestResult {
+  ok: boolean;
+  error?: string;
+  host_key_fingerprint?: string;
+  docker_ready?: boolean;
+  docker_version?: string;
+  compose?: string;
+  docker_error?: string;
+}
+
+export interface InteractshConnectionCheck {
+  name: string;
+  protocol: "tcp" | "udp";
+  port: number;
+  ok: boolean;
+  detail: string;
+}
+
+export interface InteractshConnectionTestResult {
+  ok: boolean;
+  error?: string;
+  checks?: InteractshConnectionCheck[];
+}
+
+export interface InteractshDeployResult {
+  ok: boolean;
+  error?: string;
+  server_url?: string;
+  http_port?: number;
+  token?: string;
+  host_key_fingerprint?: string;
+  compose?: string;
+  logs?: string[];
+}
+
+export interface OOBInteraction {
+  id: number;
+  task_id: number;
+  token: string;
+  full_id: string;
+  protocol: string;
+  remote_address: string;
+  method: string;
+  path: string;
+  query: string;
+  headers: Record<string, string>;
+  body: string;
+  occurred_at?: string;
+  created_at: string;
+  url: string;
+  note: string;
 }

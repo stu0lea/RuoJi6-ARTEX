@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#f2f2f2; font-family: "Segoe UI", "Microsoft YaHei", sans-serif; }
+.wrap { width:1180px; background:#f2f2f2; padding:10px; }
+.toolbar { display:flex; align-items:center; gap:8px; padding:7px 12px; background:#fff; border:1px solid #e5e5e5; border-radius:6px; margin-bottom:8px; }
+.btn { padding:4px 14px; font-size:12px; border-radius:4px; }
+.btn.send { background:#ff6e22; color:#fff; font-weight:600; }
+.btn.ghost { background:#f5f5f5; color:#555; }
+.chk { display:inline-flex; align-items:center; gap:4px; font-size:12px; color:#333; }
+.chk .box { width:12px; height:12px; border:1px solid #bbb; border-radius:2px; background:#fff; }
+.hist { display:inline-flex; align-items:center; gap:4px; font-size:12px; }
+.hist b { color:#333; }
+.hist .dim { color:#999; }
+.proxy { font-size:12px; color:#2ba245; background:#e6f7ec; border:1px solid #bfe6cd; border-radius:3px; padding:3px 8px; }
+.toolbar .grow { flex:1; }
+.icons { display:flex; gap:6px; color:#999; }
+.cols { display:flex; gap:8px; }
+.panel { flex:1; background:#fff; border:1px solid #e5e5e5; border-radius:6px; overflow:hidden; }
+.phead { display:flex; align-items:center; gap:8px; padding:5px 10px; background:#f5f5f5; border-bottom:1px solid #ebebeb; }
+.ptitle { font-size:12px; font-weight:600; color:#333; }
+.psub { font-size:11px; color:#333; font-weight:600; }
+.ptabs { margin-left:auto; display:flex; gap:2px; }
+.tb { font-size:11px; padding:2px 7px; color:#666; border-radius:3px; }
+.tb.act { color:#ff6e22; background:#fff; }
+.tb.hot { color:#ff6e22; }
+.pbody { display:flex; font-family: Consolas, "JetBrains Mono", Menlo, monospace; font-size:12.5px; line-height:1.55; }
+.gutter { padding:7px 0; text-align:right; color:#ff9a50; border-right:1px solid #f0f0f0; min-width:30px; user-select:none; }
+.gutter .ln { padding:0 7px; }
+.code { padding:7px 11px; white-space:pre-wrap; word-wrap:break-word; overflow-wrap:break-word; color:#333; flex:1; }
+.m { color:#e8710a; font-weight:600; }
+.u { color:#2a6ac1; }
+.p { color:#333; }
+.err { color:#e53935; font-weight:600; }
+.h { color:#e8710a; font-weight:600; }
+.t { color:#333; }
+.jv { color:#e53935; }
+.tag { color:#e8710a; }
+.body { color:#333; }
+.blank { height:1em; }
+</style></head><body>
+<div class="wrap">
+  <div class="toolbar">
+    <span class="btn send">发送 Alt+↵</span>
+    <span class="btn ghost">A↑</span>
+    <span class="chk"><span class="box"></span>HTTPS</span>
+    <span class="hist"><b>历史</b><span class="dim">搜藏示例</span></span>
+    <span class="proxy">系统代理：127.0.0.1:7890</span>
+    <span class="grow"></span>
+    <span class="icons">?</span>
+    <span class="icons">↗</span>
+    <span class="icons">⇪</span>
+    <span class="icons">⚙</span>
+  </div>
+  <div class="cols">
+    
+  <div class="panel">
+    <div class="phead">
+      <span class="ptitle">Request</span>
+      
+      <span class="ptabs"><span class="tb">隐私模式</span><span class="tb">HEX</span><span class="tb act">美化</span><span class="tb hot">热加载</span><span class="tb hot">构造请求</span></span>
+    </div>
+    <div class="pbody">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div></div>
+      <div class="code"><div class="line"><span class="m">POST</span> <span class="u">/</span> <span class="u">HTTP/1.1</span></div>
+<div class="line"><span class="h">Content-Type</span>:<span class="u"> application/json</span>
+<span class="h">Host</span>:<span class="u"> www.example.com</span>
+<span class="h">Accept</span>:<span class="u"> */*</span></div>
+<div class="blank"></div><div class="line body">{<span class="t">"key"</span>: <span class="jv">"value"</span>}
+</div></div>
+    </div>
+  </div>
+    
+  <div class="panel">
+    <div class="phead">
+      <span class="ptitle">Response</span>
+      <span class="psub">558bytes / 2411ms</span>
+      <span class="ptabs"><span class="tb">详情</span><span class="tb">编码</span><span class="tb act">美化</span></span>
+    </div>
+    <div class="pbody">
+      <div class="gutter"><div class="ln">1</div><div class="ln">2</div><div class="ln">3</div><div class="ln">4</div><div class="ln">5</div><div class="ln">6</div><div class="ln">7</div><div class="ln">8</div><div class="ln">9</div><div class="ln">10</div><div class="ln">11</div></div>
+      <div class="code"><div class="line"><span class="p">HTTP/1.1</span> <span class="p">405</span> <span class="err">Method Not Allowed</span></div>
+<div class="line"><span class="h">Date</span>:<span class="t"> Tue, 17 Nov 2026 14:56:17 GMT</span>
+<span class="h">Content-Type</span>:<span class="t"> text/html</span>
+<span class="h">Connection</span>:<span class="t"> keep-alive</span>
+<span class="h">Cache-Control</span>:<span class="t"> private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0</span>
+<span class="h">Expires</span>:<span class="t"> Thu, 01 Jan 1970 00:00:01 GMT</span>
+<span class="h">Server</span>:<span class="t"> cloudflare</span>
+<span class="h">CF-RAY</span>:<span class="t"> a5bf94cb794658d0-HKG</span></div>
+<div class="blank"></div><div class="line body">&lt;!doctype html&gt;<span class="tag">&lt;html lang="en"&gt;</span><span class="tag">&lt;head&gt;</span><span class="tag">&lt;title&gt;</span>Example Domain<span class="tag">&lt;/title&gt;</span><span class="tag">&lt;meta name="viewport" content="width=device-width, initial-scale=1"&gt;</span><span class="tag">&lt;style&gt;</span>body{background:#eee;width:60vw;margin:15vh auto;font-family:system-ui,sans-serif}h1{font-size:1.5em}div{opacity:0.8}<span class="tag">&lt;/style&gt;</span><span class="tag">&lt;/head&gt;</span><span class="tag">&lt;body&gt;</span><span class="tag">&lt;div&gt;</span><span class="tag">&lt;h1&gt;</span>Example Domain<span class="tag">&lt;/h1&gt;</span><span class="tag">&lt;p&gt;</span>This domain is for use in documentation examples without needing permission.<span class="tag">&lt;/p&gt;</span><span class="tag">&lt;p&gt;</span><span class="tag">&lt;a href="https://iana.org/domains/example"&gt;</span>Learn more<span class="tag">&lt;/a&gt;</span><span class="tag">&lt;/p&gt;</span><span class="tag">&lt;/div&gt;</span><span class="tag">&lt;/body&gt;</span><span class="tag">&lt;/html&gt;</span>
+</div></div>
+    </div>
+  </div>
+  </div>
+</div>
+</body></html>

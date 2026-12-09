@@ -1,0 +1,19 @@
+POST /ztbox?action=zpblog&appname=pcsearch HTTP/1.1
+Host: mbd.baidu.com
+Cookie: BIDUPSID=8550E2897023EDF07173A3AD042C154D
+Content-Length: 0
+Sec-Ch-Ua-Platform: "Windows"
+Accept-Language: zh-CN,zh;q=0.9
+Sec-Ch-Ua: "Chromium";v="135", "Not-A.Brand";v="8"
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36
+Sec-Ch-Ua-Mobile: ?0
+Accept: */*
+Origin: https://www.baidu.com
+Sec-Fetch-Site: same-site
+Sec-Fetch-Mode: no-cors
+Sec-Fetch-Dest: empty
+Referer: https://www.baidu.com/
+Accept-Encoding: gzip, deflate, br
+Priority: u=4, i
+Connection: keep-alive
+

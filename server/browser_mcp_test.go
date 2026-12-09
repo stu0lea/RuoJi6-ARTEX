@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/sandbox"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/internal/sandbox"
 )
 
 func TestEnsureBrowserMCPArgs(t *testing.T) {
@@ -182,21 +182,21 @@ func TestDefaultEnabledSettingsAndScreenshotTimestampHeader(t *testing.T) {
 func TestAdaptSandboxMCPArgsAndEnv(t *testing.T) {
 	// 1. Loopback --proxy-server (split and =) rewritten to sandbox-reachable proxy URL.
 	in := []string{"--browser", "chromium", "--headless", "--no-sandbox", "--proxy-server", "http://127.0.0.1:8788"}
-	got := adaptSandboxMCPArgs(in, "http://172.30.0.2:8788")
+	got := adaptSandboxMCPArgs(in, "http://172.30.0.2:8788", false)
 	want := []string{"--browser", "chromium", "--headless", "--no-sandbox", "--proxy-server", "http://172.30.0.2:8788"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("adaptSandboxMCPArgs(split) = %v, want %v", got, want)
 	}
 
 	inEq := []string{"--headless", "--proxy-server=http://localhost:8788"}
-	gotEq := adaptSandboxMCPArgs(inEq, "http://172.30.0.2:8788")
+	gotEq := adaptSandboxMCPArgs(inEq, "http://172.30.0.2:8788", false)
 	wantEq := []string{"--headless", "--proxy-server=http://172.30.0.2:8788"}
 	if !reflect.DeepEqual(gotEq, wantEq) {
 		t.Fatalf("adaptSandboxMCPArgs(=) = %v, want %v", gotEq, wantEq)
 	}
 
 	// 2. Empty sandboxProxyURL strips unusable loopback proxy flag cleanly.
-	gotStrip := adaptSandboxMCPArgs(in, "")
+	gotStrip := adaptSandboxMCPArgs(in, "", false)
 	wantStrip := []string{"--browser", "chromium", "--headless", "--no-sandbox"}
 	if !reflect.DeepEqual(gotStrip, wantStrip) {
 		t.Fatalf("adaptSandboxMCPArgs(strip) = %v, want %v", gotStrip, wantStrip)
@@ -204,17 +204,24 @@ func TestAdaptSandboxMCPArgsAndEnv(t *testing.T) {
 
 	// 3. Explicit non-loopback user proxy passes through untouched.
 	inCustom := []string{"--headless", "--proxy-server", "http://10.0.0.5:8080"}
-	gotCustom := adaptSandboxMCPArgs(inCustom, "http://172.30.0.2:8788")
+	gotCustom := adaptSandboxMCPArgs(inCustom, "http://172.30.0.2:8788", false)
 	if !reflect.DeepEqual(gotCustom, inCustom) {
 		t.Fatalf("adaptSandboxMCPArgs(custom) = %v, want %v", gotCustom, inCustom)
 	}
 
-	// 4. stripURLCredentials drops userinfo so Chromium accepts --proxy-server.
+	// 4. Headed sandbox drops persisted --headless (both forms) so Chromium
+	// renders the real browser chrome for window screenshots.
+	headed := adaptSandboxMCPArgs([]string{"--headless", "--headless=false", "--browser", "chromium"}, "http://172.30.0.2:8788", true)
+	if !reflect.DeepEqual(headed, []string{"--browser", "chromium"}) {
+		t.Fatalf("adaptSandboxMCPArgs(headed) = %v", headed)
+	}
+
+	// 5. stripURLCredentials drops userinfo so Chromium accepts --proxy-server.
 	if got := stripURLCredentials("http://artexctx_sc=task:x@172.30.0.2:8788"); got != "http://172.30.0.2:8788" {
 		t.Fatalf("stripURLCredentials = %q", got)
 	}
 
-	// 5. buildSandboxMCPEnv never lets host CA path clobber /etc/artex/ca.crt.
+	// 6. buildSandboxMCPEnv never lets host CA path clobber /etc/artex/ca.crt.
 	caFile := filepath.Join(t.TempDir(), "mitmproxy-ca-cert.pem")
 	if err := os.WriteFile(caFile, []byte("FAKE-CA"), 0o644); err != nil {
 		t.Fatal(err)
@@ -245,5 +252,54 @@ func TestAdaptSandboxMCPArgsAndEnv(t *testing.T) {
 	}
 	if envMap["HTTP_PROXY"] != "http://172.30.0.2:8788" {
 		t.Fatalf("HTTP_PROXY = %q, want http://172.30.0.2:8788", envMap["HTTP_PROXY"])
+	}
+
+	// 7. Only the browser MCP receives the locale needed by Chromium's
+	// renderer/utility children; other MCP servers keep their environment.
+	localized := applyBrowserMCPEnv(browserMCPName, []string{"LANG=C.UTF-8", "LANGUAGE=en_US:en", "CUSTOM_KEY=keep"})
+	localeEnv := map[string]string{}
+	for _, kv := range localized {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			localeEnv[k] = v
+		}
+	}
+	if localeEnv["LANG"] != "zh_CN.UTF-8" || localeEnv["LANGUAGE"] != "zh_CN:zh" || localeEnv["LC_ALL"] != "zh_CN.UTF-8" {
+		t.Fatalf("browser locale env = %v", localeEnv)
+	}
+	if localeEnv["CUSTOM_KEY"] != "keep" {
+		t.Fatalf("browser locale env dropped configured key: %v", localeEnv)
+	}
+	unchanged := applyBrowserMCPEnv("icp-query", []string{"LANG=C.UTF-8"})
+	if !reflect.DeepEqual(unchanged, []string{"LANG=C.UTF-8"}) {
+		t.Fatalf("non-browser MCP env changed: %v", unchanged)
+	}
+}
+
+func TestResolveContainerOutputPathAndEnvOverride(t *testing.T) {
+	c := &stdioMCPClient{containerWorkDir: "/workspace/tasks/7"}
+	if got := c.resolveContainerOutputPath("findings/screenshots/finding-1-step-2.png"); got != "/workspace/tasks/7/findings/screenshots/finding-1-step-2.png" {
+		t.Fatalf("relative output path = %q", got)
+	}
+	if got := c.resolveContainerOutputPath("/workspace/tasks/7/abs.png"); got != "/workspace/tasks/7/abs.png" {
+		t.Fatalf("absolute output path = %q", got)
+	}
+
+	env := setEnvEntry([]string{"HOME=/tmp", "DISPLAY=:0", "TERM=dumb"}, "DISPLAY", ":99")
+	want := []string{"HOME=/tmp", "TERM=dumb", "DISPLAY=:99"}
+	if !reflect.DeepEqual(env, want) {
+		t.Fatalf("setEnvEntry = %v, want %v", env, want)
+	}
+}
+
+func TestMCPResultString(t *testing.T) {
+	text := "### Result\n\"compact\"\n### Ran Playwright code\n```js\nawait page.evaluate('() => \"compact\"');\n```\n"
+	if got, ok := mcpResultString(text); !ok || got != "compact" {
+		t.Fatalf("mcpResultString = %q, %v; want compact, true", got, ok)
+	}
+	if _, ok := mcpResultString("### Error\nboom"); ok {
+		t.Fatal("error response should not yield a result")
+	}
+	if _, ok := mcpResultString(""); ok {
+		t.Fatal("empty response should not yield a result")
 	}
 }

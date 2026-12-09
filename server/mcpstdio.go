@@ -4,24 +4,28 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/internal/sandbox"
+	"github.com/Autumn-27/artex/internal/toolguard"
+	"github.com/Autumn-27/norma/llm"
+	"github.com/Autumn-27/norma/mcp"
+	"github.com/Autumn-27/norma/permission"
+	actool "github.com/Autumn-27/norma/tool"
 	"io"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/internal/toolguard"
-	"github.com/Autumn-27/artex/internal/sandbox"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/mcp"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
+	"time"
 )
 
 type stdioRPCRequest struct {
@@ -91,19 +95,25 @@ func (t *tailBuffer) String() string {
 // such as Playwright's browser_take_screenshot resolve relative paths inside
 // the active agent session/workspace rather than the server binary's CWD).
 type stdioMCPClient struct {
-	server  string
-	w       io.Writer
-	mu      sync.Mutex
-	nextID  int
-	pending map[int]chan stdioRPCResponse
-	closeCh chan struct{}
-	once    sync.Once
+	server      string
+	w           io.Writer
+	mu          sync.Mutex
+	nextID      int
+	pending     map[int]chan stdioRPCResponse
+	closeCh     chan struct{}
+	once        sync.Once
 	cmd         *exec.Cmd
 	stream      *sandbox.StreamSession
 	stdin       io.Closer
 	stderr      *tailBuffer
 	releaseSlot func()
 	closeOnce   sync.Once
+
+	mgr              *sandbox.Manager
+	target           sandbox.Target
+	containerWorkDir string
+	nativeShot       bool
+	mcpPIDFile       string
 }
 
 const maxSandboxBrowserMCPPerTarget = 2
@@ -184,6 +194,18 @@ func newStdioMCPClient(ctx context.Context, server, workDir, command string, env
 }
 
 func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target sandbox.Target, server, workDir, command string, env map[string]string, args ...string) (*stdioMCPClient, error) {
+	containerWorkDir := sandbox.ContainerWorkDir
+	if strings.TrimSpace(workDir) != "" {
+		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), workDir)
+	}
+	// Probe once before acquiring a browser slot. The helper only succeeds when
+	// the sandbox image provides Xvfb, xdotool and ImageMagick and the virtual
+	// display is ready; older images keep the existing headless behavior.
+	nativeShot := false
+	if server == browserMCPName && target.Scope == sandbox.ScopeTask {
+		nativeShot = sandboxWindowShotSupported(ctx, mgr, target)
+	}
+
 	var releaseSlot func()
 	if server == browserMCPName && target.Scope == sandbox.ScopeTask {
 		rel, err := acquireSandboxBrowserSlot(ctx, target.Key())
@@ -192,18 +214,29 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 		}
 		releaseSlot = rel
 	}
-	containerWorkDir := sandbox.ContainerWorkDir
-	if strings.TrimSpace(workDir) != "" {
-		containerWorkDir = sandbox.HostToContainerPath(mgr.Config().LocalRootFor(target), workDir)
-	}
 	sandboxProxyURL := ""
 	if mgr != nil {
 		sandboxProxyURL = stripURLCredentials(mgr.Config().ProxyURL)
 	}
-	adaptedArgs := adaptSandboxMCPArgs(args, sandboxProxyURL)
-	envSlice := buildSandboxMCPEnv(mgr, env)
+	adaptedArgs := adaptSandboxMCPArgs(args, sandboxProxyURL, nativeShot)
+	envSlice := applyBrowserMCPEnv(server, buildSandboxMCPEnv(mgr, env))
+	pidFile := ""
+	if nativeShot {
+		envSlice = setEnvEntry(envSlice, "DISPLAY", sandbox.ContainerDisplay)
+	}
+	cmd := append([]string{command}, adaptedArgs...)
+	if nativeShot {
+		// Record the MCP process PID so the window-capture helper can find this
+		// client's Chromium window even when two reporters share one sandbox.
+		pidFile = fmt.Sprintf("/tmp/.artex-browser-mcp-%d.pid", time.Now().UnixNano())
+		cmd = append([]string{
+			"sh", "-c",
+			`pidfile="$1"; shift; echo "$$" > "$pidfile"; exec "$@"`,
+			"artex-mcp", pidFile, command,
+		}, adaptedArgs...)
+	}
 	stream, err := mgr.ExecStream(ctx, target, sandbox.ExecSpec{
-		Cmd:     append([]string{command}, adaptedArgs...),
+		Cmd:     cmd,
 		WorkDir: containerWorkDir,
 		Env:     envSlice,
 	})
@@ -216,14 +249,19 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 	stderr := newTailBuffer(4096)
 	go func() { _, _ = io.Copy(stderr, stream.Stderr) }()
 	c := &stdioMCPClient{
-		server:      server,
-		w:           stream.Stdin,
-		pending:     map[int]chan stdioRPCResponse{},
-		closeCh:     make(chan struct{}),
-		stream:      stream,
-		stdin:       stream.Stdin,
-		stderr:      stderr,
-		releaseSlot: releaseSlot,
+		server:           server,
+		w:                stream.Stdin,
+		pending:          map[int]chan stdioRPCResponse{},
+		closeCh:          make(chan struct{}),
+		stream:           stream,
+		stdin:            stream.Stdin,
+		stderr:           stderr,
+		releaseSlot:      releaseSlot,
+		mgr:              mgr,
+		target:           target,
+		containerWorkDir: containerWorkDir,
+		nativeShot:       nativeShot,
+		mcpPIDFile:       pidFile,
 	}
 	go c.readLoop(stream.Stdout)
 	if err := c.initialize(ctx); err != nil {
@@ -238,10 +276,17 @@ func newSandboxStdioMCPClient(ctx context.Context, mgr *sandbox.Manager, target 
 // sandbox-reachable recording proxy URL (e.g. http://172.30.0.2:8788).
 // Chromium rejects inline credentials in --proxy-server, so sandboxProxyURL must
 // be credential-free; Layer-1 container source IP provides attribution.
-func adaptSandboxMCPArgs(args []string, sandboxProxyURL string) []string {
+//
+// When headed is true the sandbox runs Chromium on its virtual X display, so
+// any persisted --headless flag is dropped. The MCP database row stays
+// headless-safe for local mode and older sandbox images.
+func adaptSandboxMCPArgs(args []string, sandboxProxyURL string, headed bool) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if headed && (arg == "--headless" || strings.HasPrefix(arg, "--headless=")) {
+			continue
+		}
 		if arg == "--proxy-server" && i+1 < len(args) {
 			val := args[i+1]
 			i++
@@ -268,6 +313,49 @@ func adaptSandboxMCPArgs(args []string, sandboxProxyURL string) []string {
 		out = append(out, arg)
 	}
 	return out
+}
+
+// sandboxWindowShotSupported reports whether the target image can capture a
+// real Chromium window. The helper waits for Xvfb to come up, so a successful
+// probe also means the display is ready before Playwright starts.
+func sandboxWindowShotSupported(ctx context.Context, mgr *sandbox.Manager, target sandbox.Target) bool {
+	if mgr == nil || !target.Valid() {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	res := mgr.Exec(probeCtx, target, sandbox.ExecSpec{
+		Cmd:     []string{"/usr/local/bin/artex-browser-window-shot", "--self-test"},
+		WorkDir: sandbox.ContainerWorkDir,
+		Env:     []string{"DISPLAY=" + sandbox.ContainerDisplay},
+		Timeout: 15 * time.Second,
+	})
+	return res.Err == nil && res.ExitCode == 0
+}
+
+func setEnvEntry(env []string, key, value string) []string {
+	prefix := key + "="
+	out := env[:0]
+	for _, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, prefix+value)
+}
+
+// applyBrowserMCPEnv makes Chromium use Simplified Chinese for its own UI and
+// built-in pages. --lang only reaches the browser process; Linux locale
+// variables are what make renderer and utility children such as the JSON
+// viewer use zh-CN resources too. Other MCP servers keep their configured env.
+func applyBrowserMCPEnv(server string, env []string) []string {
+	if server != browserMCPName {
+		return env
+	}
+	env = setEnvEntry(env, "LANG", "zh_CN.UTF-8")
+	env = setEnvEntry(env, "LANGUAGE", "zh_CN:zh")
+	return setEnvEntry(env, "LC_ALL", "zh_CN.UTF-8")
 }
 
 func isLoopbackProxyTarget(raw string) bool {
@@ -475,27 +563,269 @@ func (c *stdioMCPClient) wrap(rt stdioRemoteTool) actool.CoreTool {
 			if len(in) > 0 {
 				_ = json.Unmarshal(in, &args)
 			}
+			argsMap, _ := args.(map[string]any)
+			savedScreenshot := ""
+			if strings.EqualFold(rt.Name, "browser_take_screenshot") {
+				if unique, ok := uniqueReportScreenshotPath(mcpStringArg(argsMap, "filename")); ok {
+					argsMap["filename"] = unique
+					args = argsMap
+					savedScreenshot = c.displayOutputPath(unique)
+				}
+			}
+			if c.windowShotActive() {
+				if argsMap != nil &&
+					strings.EqualFold(rt.Name, "browser_take_screenshot") &&
+					mcpStringArg(argsMap, "filename") != "" &&
+					mcpStringArg(argsMap, "element") == "" &&
+					mcpStringArg(argsMap, "ref") == "" {
+					return c.callWindowScreenshot(ctx, rt.Name, args, argsMap, tc, savedScreenshot)
+				}
+			}
 			raw, err := c.call(ctx, "tools/call", map[string]any{"name": rt.Name, "arguments": args})
 			if err != nil {
 				return actool.Errorf("Error: " + err.Error()), nil
 			}
-			var res struct {
-				Content []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				IsError bool `json:"isError"`
+			res, err := c.parseToolResult(raw, tc)
+			if err == nil && !res.IsError && savedScreenshot != "" {
+				res.Content = append(res.Content, llm.TextBlock(actool.Capture(tc, screenshotPathNote(savedScreenshot))))
 			}
-			if err := json.Unmarshal(raw, &res); err != nil {
-				return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
-			}
-			var text string
-			for _, blk := range res.Content {
-				text += blk.Text
-			}
-			return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
+			return res, err
 		},
 	})
+}
+
+func (c *stdioMCPClient) windowShotActive() bool {
+	return c != nil && c.nativeShot && c.mgr != nil && c.target.Valid() &&
+		c.server == browserMCPName && c.mcpPIDFile != ""
+}
+
+// windowShotWindowSize keeps report images at one stable size. Override with
+// ARTEX_SHOT_WINDOW_SIZE (e.g. "1280x800"); a non-numeric value such as "off"
+// leaves the window as Playwright sized it.
+func windowShotWindowSize() string {
+	if v := strings.TrimSpace(os.Getenv("ARTEX_SHOT_WINDOW_SIZE")); v != "" {
+		return v
+	}
+	return "1440x900"
+}
+
+func (c *stdioMCPClient) parseToolResult(raw json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var res struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return actool.Errorf("Error: bad MCP response: " + err.Error()), nil
+	}
+	var text string
+	for _, blk := range res.Content {
+		text += blk.Text
+	}
+	return actool.Result{Content: []llm.ContentBlock{llm.TextBlock(actool.Capture(tc, text))}, IsError: res.IsError}, nil
+}
+
+// callWindowScreenshot lets Playwright save its normal viewport screenshot
+// first (which also waits for fonts and layout), then overwrites that file with
+// an X11 capture of the same Chromium window. The result keeps Playwright's
+// success semantics while report images gain the real address bar.
+func (c *stdioMCPClient) callWindowScreenshot(ctx context.Context, name string, args any, argsMap map[string]any, tc *actool.ToolContext, savedScreenshot string) (actool.Result, error) {
+	isJSON, jsonPretty := c.jsonViewerState(ctx)
+	raw, err := c.call(ctx, "tools/call", map[string]any{"name": name, "arguments": args})
+	if err != nil {
+		return actool.Errorf("Error: " + err.Error()), nil
+	}
+	res, parseErr := c.parseToolResult(raw, tc)
+	if parseErr != nil || res.IsError {
+		return res, parseErr
+	}
+
+	outPath := c.resolveContainerOutputPath(mcpStringArg(argsMap, "filename"))
+	env := []string{
+		"DISPLAY=" + sandbox.ContainerDisplay,
+		"ARTEX_SHOT_WINDOW_SIZE=" + windowShotWindowSize(),
+	}
+	// Chromium's JSON viewer keeps its Pretty-print toggle in a closed shadow
+	// root, so only real pointer input can flip it. The helper clicks it inside
+	// the X11 window right before the capture; skip when the document is
+	// already expanded so a re-shoot never toggles it back to one line.
+	if isJSON && !jsonPretty {
+		env = append(env, "ARTEX_SHOT_PRETTY_JSON=1")
+	}
+	capture := c.mgr.Exec(ctx, c.target, sandbox.ExecSpec{
+		Cmd:     []string{"/usr/local/bin/artex-browser-window-shot", outPath, c.mcpPIDFile},
+		WorkDir: c.containerWorkDir,
+		Env:     env,
+		Timeout: 30 * time.Second,
+	})
+	note := "\n[artex] Replaced the page-only image with a real Chromium window capture (browser chrome and address bar included)."
+	if isJSON && !jsonPretty {
+		note += " Enabled the browser's native JSON Pretty-print before the capture."
+	}
+	if savedScreenshot != "" {
+		note += screenshotPathNote(savedScreenshot)
+	}
+	if capture.Err != nil || capture.ExitCode != 0 {
+		detail := strings.TrimSpace(capture.Output)
+		if detail == "" {
+			detail = "unknown error"
+		}
+		note = "\n[artex] Real browser-window capture failed; the page-only screenshot was kept: " + detail
+		if savedScreenshot != "" {
+			note += screenshotPathNote(savedScreenshot)
+		}
+	}
+	res.Content = append(res.Content, llm.TextBlock(actool.Capture(tc, note)))
+	return res, nil
+}
+
+var reportScreenshotNameRe = regexp.MustCompile(`(?i)^(finding-[0-9]+)-`)
+
+// uniqueReportScreenshotPath replaces a report screenshot filename with a
+// stable, unique evidence name. Report agents take screenshots before the final
+// step outline is known; encoding the step in the filename makes later renumber
+// or retake collide and silently overwrite the wrong image. The returned path
+// is the exact path the agent must use in Markdown.
+func uniqueReportScreenshotPath(requested string) (string, bool) {
+	requested = strings.TrimSpace(requested)
+	if requested == "" {
+		return "", false
+	}
+	clean := path.Clean(requested)
+	base := path.Base(clean)
+	match := reportScreenshotNameRe.FindStringSubmatch(base)
+	if match == nil {
+		return requested, false
+	}
+	ext := strings.ToLower(path.Ext(base))
+	if ext == "" {
+		ext = ".png"
+	}
+	var suffix [4]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		// crypto/rand failure is exceptional; the nanosecond timestamp plus the
+		// requested basename still avoids reusing the agent-provided name.
+		n := time.Now().UnixNano()
+		suffix = [4]byte{byte(n), byte(n >> 8), byte(n >> 16), byte(n >> 24)}
+	}
+	name := fmt.Sprintf("%s-evidence-%s-%x%s", match[1], time.Now().UTC().Format("20060102T150405Z"), suffix, ext)
+	return path.Join(path.Dir(clean), name), true
+}
+
+func screenshotPathNote(saved string) string {
+	return "\n[artex] Saved screenshot as: " + saved + "\nUse this exact workspace-relative path in the report. Do not rename it and do not reuse it for another capture."
+}
+
+// displayOutputPath turns an absolute container path into the workspace-relative
+// path the report must contain, so a screenshot saved by an absolute filename
+// still yields a portable Markdown link.
+func (c *stdioMCPClient) displayOutputPath(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || !strings.HasPrefix(value, "/") {
+		return value
+	}
+	base := c.containerWorkDir
+	if base == "" {
+		base = sandbox.ContainerWorkDir
+	}
+	base = path.Clean(base)
+	clean := path.Clean(value)
+	if clean == base {
+		return "."
+	}
+	if strings.HasPrefix(clean, base+"/") {
+		return strings.TrimPrefix(clean, base+"/")
+	}
+	return clean
+}
+
+// jsonViewerState asks the page whether it is a JSON document and, if so,
+// whether Chromium's viewer already shows it expanded. Failures are treated as
+// "not JSON" so screenshots keep working exactly as before.
+func (c *stdioMCPClient) jsonViewerState(ctx context.Context) (isJSON, pretty bool) {
+	const probe = `() => {
+		if (document.contentType !== "application/json") return "other";
+		const pre = document.querySelector("pre");
+		const text = (pre ? pre.textContent : (document.body ? document.body.innerText : "")) || "";
+		return text.trim().split("\n").length > 1 ? "pretty" : "compact";
+	}`
+	raw, err := c.call(ctx, "tools/call", map[string]any{
+		"name":      "browser_evaluate",
+		"arguments": map[string]any{"function": probe},
+	})
+	if err != nil {
+		return false, false
+	}
+	var res struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+	}
+	if json.Unmarshal(raw, &res) != nil {
+		return false, false
+	}
+	var text string
+	for _, blk := range res.Content {
+		text += blk.Text
+	}
+	state, ok := mcpResultString(text)
+	if !ok {
+		return false, false
+	}
+	switch state {
+	case "pretty":
+		return true, true
+	case "compact":
+		return true, false
+	}
+	return false, false
+}
+
+// mcpResultString decodes the value of the "### Result" section in a
+// Playwright MCP text response. The trailing "### Ran Playwright code" section
+// repeats the evaluated source, so only the Result section is authoritative.
+func mcpResultString(text string) (string, bool) {
+	const marker = "### Result"
+	i := strings.Index(text, marker)
+	if i < 0 {
+		return "", false
+	}
+	body := text[i+len(marker):]
+	if j := strings.Index(body, "\n### "); j >= 0 {
+		body = body[:j]
+	}
+	var value string
+	if json.Unmarshal([]byte(strings.TrimSpace(body)), &value) != nil {
+		return "", false
+	}
+	return value, true
+}
+
+func (c *stdioMCPClient) resolveContainerOutputPath(name string) string {
+	name = strings.TrimSpace(name)
+	if strings.HasPrefix(name, "/") {
+		return path.Clean(name)
+	}
+	base := c.containerWorkDir
+	if base == "" {
+		base = sandbox.ContainerWorkDir
+	}
+	return path.Join(base, name)
+}
+
+func mcpStringArg(args map[string]any, key string) string {
+	if args == nil {
+		return ""
+	}
+	v, ok := args[key]
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return strings.TrimSpace(s)
 }
 
 func (c *stdioMCPClient) Close() error {

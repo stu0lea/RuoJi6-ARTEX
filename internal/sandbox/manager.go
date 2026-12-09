@@ -738,6 +738,7 @@ func (m *Manager) Ensure(ctx context.Context, t Target) (string, error) {
 		"TEMP=/tmp",
 		"TMP=/tmp",
 		"TERM=dumb",
+		"DISPLAY=" + ContainerDisplay,
 		"ARTEX_SANDBOX=1",
 		"ARTEX_WORKSPACE=" + ContainerWorkDir,
 	}

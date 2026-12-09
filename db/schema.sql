@@ -1722,3 +1722,60 @@ CREATE TABLE IF NOT EXISTS mcp_audit_log (
     duration_ms BIGINT NOT NULL DEFAULT 0,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- =====================================================================
+-- N. 带外回调（Interactsh / OAST）
+-- =====================================================================
+-- 每个任务的 interactsh 注册会话独立保存。session_yaml 是官方 client 的
+-- SaveSessionTo 产物（含私钥/secret），只落库、不回显给前端；server_url 用于
+-- 配置切换后拒绝恢复旧服务器上的会话。
+CREATE TABLE IF NOT EXISTS oob_sessions (
+    task_id      BIGINT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+    server_url   TEXT NOT NULL,
+    session_yaml TEXT NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+DROP TRIGGER IF EXISTS trg_oob_sessions_upd ON oob_sessions;
+CREATE TRIGGER trg_oob_sessions_upd BEFORE UPDATE ON oob_sessions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 任务内生成过的回调 token。tool 轮询前先校验 token 归属，避免一个任务读到
+-- 另一个任务的回调。
+CREATE TABLE IF NOT EXISTS oob_tokens (
+    id         BIGSERIAL PRIMARY KEY,
+    task_id    BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    token      TEXT NOT NULL,
+    url        TEXT NOT NULL,
+    note       TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, token)
+);
+CREATE INDEX IF NOT EXISTS idx_oob_tokens_task ON oob_tokens(task_id, id DESC);
+
+-- 回调原文落库，进程重启后仍可查看。delivered_at 为空表示尚未被 oob_poll
+-- 返回；工具只取未读回调并标记已读，避免重复轮询时反复刷同一批证据。
+CREATE TABLE IF NOT EXISTS oob_interactions (
+    id           BIGSERIAL PRIMARY KEY,
+    task_id      BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+    token        TEXT NOT NULL,
+    full_id      TEXT NOT NULL DEFAULT '',
+    dedupe_key   TEXT NOT NULL,
+    protocol     TEXT NOT NULL DEFAULT '',
+    remote_addr  TEXT NOT NULL DEFAULT '',
+    method       TEXT NOT NULL DEFAULT '',
+    path         TEXT NOT NULL DEFAULT '',
+    query        TEXT NOT NULL DEFAULT '',
+    headers      JSONB NOT NULL DEFAULT '{}',
+    body         TEXT NOT NULL DEFAULT '',
+    raw          TEXT NOT NULL DEFAULT '',
+    occurred_at  TIMESTAMPTZ,
+    delivered_at TIMESTAMPTZ,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (task_id, dedupe_key)
+);
+ALTER TABLE oob_interactions ADD COLUMN IF NOT EXISTS full_id TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_oob_interactions_pending
+    ON oob_interactions(task_id, token, id) WHERE delivered_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_oob_interactions_history
+    ON oob_interactions(task_id, id DESC);

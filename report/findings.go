@@ -32,9 +32,47 @@ func findingTitle(f *db.DBFinding) string {
 	return nz(f.Name, nz(f.VulnClass, "未分类"))
 }
 
+// MarkdownOptions controls which evidence sections a rendered report carries.
+type MarkdownOptions struct {
+	// IncludeEvidence renders the finding's evidence field as a code block.
+	IncludeEvidence bool
+	// IncludeTrafficSummary renders the「关联流量证据」chapter.
+	IncludeTrafficSummary bool
+	// Attachments links evidence/<fid>/<bid>/request.http files (zip exports).
+	Attachments bool
+	// Inline appends each step's bound packets right after that step.
+	Inline InlineOptions
+	// ForWord drops analyst-only chapters (证据 / PoC / 备注 / 受影响范围)
+	// from the customer-facing Word report. Markdown exports keep them.
+	ForWord bool
+}
+
 // FindingsMarkdown 把一批 findings 整合成一份汇总报告(摘要 + 按严重等级分组,
-// 每条含类别/状态/所属任务/证据/详细报告)。
+// 每条含类别/状态/所属任务/证据/详细报告与流量证据)。
 func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
+	return findingsMarkdown(fs, generatedAt, MarkdownOptions{
+		IncludeEvidence:       true,
+		IncludeTrafficSummary: true,
+	})
+}
+
+// FindingsMarkdownWith renders the findings summary with explicit options.
+func FindingsMarkdownWith(fs []*db.DBFinding, generatedAt time.Time, opt MarkdownOptions) string {
+	return findingsMarkdown(fs, generatedAt, opt)
+}
+
+// FindingsMarkdownForDocx 生成 Word 报告用的 Markdown：正文里的请求/响应报文
+// 仍会保留为代码块,但不再附带需要额外导出文件的流量证据章节。
+func FindingsMarkdownForDocx(fs []*db.DBFinding, generatedAt time.Time) string {
+	return findingsMarkdown(fs, generatedAt, MarkdownOptions{ForWord: true})
+}
+
+// FindingsMarkdownForDocxWith renders Word-bound Markdown with per-step packets.
+func FindingsMarkdownForDocxWith(fs []*db.DBFinding, generatedAt time.Time, inline InlineOptions) string {
+	return findingsMarkdown(fs, generatedAt, MarkdownOptions{Inline: inline, ForWord: true})
+}
+
+func findingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, opt MarkdownOptions) string {
 	items := append([]*db.DBFinding(nil), fs...)
 	sortFindingsForExport(items)
 
@@ -55,13 +93,15 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 	} {
 		fmt.Fprintf(&b, "| %s | %d |\n", s.label, counts[s.key])
 	}
-	if counts["unassessed"] > 0 {
-		fmt.Fprintf(&b, "| 待评估 | %d |\n", counts["unassessed"])
-	}
 	b.WriteString("\n")
 
 	if len(items) == 0 {
 		b.WriteString("_无匹配的漏洞。_\n")
+		if !opt.IncludeTrafficSummary {
+			// Word 解析器用「漏洞明细」标记区分汇总报告与单条报告；
+			// 空结果也要保留标记，否则会被当成一条低危漏洞。
+			b.WriteString("\n## 漏洞明细\n")
+		}
 		return b.String()
 	}
 
@@ -79,18 +119,30 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 		if s := strings.TrimSpace(f.Summary); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
-		if rm := strings.TrimSpace(f.Remark); rm != "" {
-			fmt.Fprintf(&b, "**备注：**\n\n%s\n\n", rm)
-		}
-		if e := strings.TrimSpace(f.Evidence); e != "" {
+		if e := strings.TrimSpace(f.Evidence); e != "" && opt.IncludeEvidence {
 			fmt.Fprintf(&b, "**证据：**\n\n```\n%s\n```\n\n", e)
 		}
-		if rep := strings.TrimSpace(f.Report); rep != "" {
+		rep := exportReportMarkdown(f, opt)
+		if rep == "" && !opt.IncludeEvidence {
+			// Word 模板的「漏洞描述」来自详细报告；没有详细报告时用概述 +
+			// 证据补位，否则 Word 里每条漏洞只剩一段概述，复现过程全部丢失。
+			var parts []string
+			if summary := strings.TrimSpace(f.Summary); summary != "" {
+				parts = append(parts, "## 概述\n\n"+summary)
+			}
+			if e := strings.TrimSpace(f.Evidence); e != "" && !opt.ForWord {
+				parts = append(parts, "## PoC / 证据\n\n```\n"+e+"\n```")
+			}
+			rep = strings.Join(parts, "\n\n")
+		}
+		if rep != "" {
 			b.WriteString("**详细报告：**\n\n")
 			b.WriteString(rep)
 			b.WriteString("\n\n")
 		}
-		b.WriteString(findingTrafficMarkdown(f, false))
+		if opt.IncludeTrafficSummary {
+			b.WriteString(findingTrafficMarkdown(f, opt.Attachments))
+		}
 		b.WriteString("---\n\n")
 	}
 	return b.String()
@@ -98,6 +150,15 @@ func FindingsMarkdown(fs []*db.DBFinding, generatedAt time.Time) string {
 
 // SingleFindingMarkdown 渲染单条漏洞为一份独立 Markdown(用于「一漏洞一文件」打包)。
 func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
+	return SingleFindingMarkdownWith(f, generatedAt, MarkdownOptions{
+		IncludeEvidence:       true,
+		IncludeTrafficSummary: true,
+		Attachments:           true,
+	})
+}
+
+// SingleFindingMarkdownWith renders one finding with explicit options.
+func SingleFindingMarkdownWith(f *db.DBFinding, generatedAt time.Time, opt MarkdownOptions) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# [%s] %s\n\n", strings.ToUpper(nz(f.Severity, "info")), findingTitle(f))
 	if f.VulnClass != "" {
@@ -113,19 +174,31 @@ func SingleFindingMarkdown(f *db.DBFinding, generatedAt time.Time) string {
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		fmt.Fprintf(&b, "## 概述\n\n%s\n\n", s)
 	}
-	if rm := strings.TrimSpace(f.Remark); rm != "" {
-		fmt.Fprintf(&b, "## 备注\n\n%s\n\n", rm)
-	}
-	if e := strings.TrimSpace(f.Evidence); e != "" {
+	if e := strings.TrimSpace(f.Evidence); e != "" && !opt.ForWord {
 		fmt.Fprintf(&b, "## 证据\n\n```\n%s\n```\n\n", e)
 	}
-	if rep := strings.TrimSpace(f.Report); rep != "" {
+	if rep := exportReportMarkdown(f, opt); rep != "" {
 		b.WriteString("## 详细报告\n\n")
 		b.WriteString(rep)
 		b.WriteString("\n")
 	}
-	b.WriteString(findingTrafficMarkdown(f, true))
+	if !opt.ForWord {
+		b.WriteString(findingTrafficMarkdown(f, opt.Attachments))
+	}
 	return b.String()
+}
+
+// exportReportMarkdown prepares one finding's report for an export. Word gets
+// the customer-facing subset: analyst-only chapters are stripped and every
+// screenshot carries the canonical 「截图」 caption. Other formats keep the
+// full report and only gain the screenshot caption normalisation.
+func exportReportMarkdown(f *db.DBFinding, opt MarkdownOptions) string {
+	rep := f.Report
+	if opt.ForWord {
+		rep = stripWordExcludedSections(rep)
+	}
+	rep = normalizeScreenshotCaptions(rep)
+	return strings.TrimSpace(inlineStepPackets(rep, f, opt.Inline))
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -136,9 +209,6 @@ func FindingFilename(f *db.DBFinding) string {
 	sev := nz(f.Severity, "info")
 	title := findingTitle(f)
 	name := fmt.Sprintf("%s_%s_#%d", sev, title, f.ID)
-	if f.ExportCaseID > 0 {
-		name = fmt.Sprintf("case_%d_%s_%s", f.ExportCaseID, sev, title)
-	}
 	name = unsafeFilenameChars.ReplaceAllString(name, "_")
 	name = strings.Trim(name, "._")
 	if name == "" {
@@ -161,14 +231,10 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "备注", "流量证据数量", "流量证据ID"})
+	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID"})
 	for _, f := range items {
-		id := fmt.Sprintf("%d", f.ID)
-		if f.ExportCaseID > 0 {
-			id = fmt.Sprintf("case:%d", f.ExportCaseID)
-		}
 		_ = w.Write([]string{
-			id,
+			fmt.Sprintf("%d", f.ID),
 			findingTitle(f),
 			f.VulnClass,
 			nz(f.Severity, "info"),
@@ -176,7 +242,6 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			f.TaskDescription,
 			f.CreatedAt.Format("2006-01-02 15:04:05"),
 			strings.TrimSpace(f.Summary),
-			strings.TrimSpace(f.Remark),
 			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f),
 		})
 	}
