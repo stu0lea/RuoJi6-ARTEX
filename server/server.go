@@ -30,7 +30,7 @@ import (
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/oob"
 	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/reportenhance"
+	"github.com/Autumn-27/artex/report/docx"
 	"github.com/Autumn-27/artex/traffic"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -2945,7 +2945,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 		_ = enc.Encode(out)
 	case "docx-single":
 		setDownload("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "findings-"+stamp+".docx")
-		out, err := reportenhance.Generate(r.Context(), reportenhance.GenerateOptions{
+		out, err := docx.Generate(r.Context(), docx.GenerateOptions{
 			Date:   now.Format("2006年1月2日"),
 			Inline: packetInline(stage),
 		}, resolveFindingScreenshotLinks(fs, s.m.dir), s.m.dir)
@@ -2964,7 +2964,7 @@ func (s *Server) findingsExport(w http.ResponseWriter, r *http.Request) {
 			if f.TaskID != nil {
 				workspaceDir = filepath.Join(s.m.dir, "tasks", strconv.FormatInt(*f.TaskID, 10))
 			}
-			out, err := reportenhance.GenerateSingle(r.Context(), f, now, workspaceDir, packetInline(stage))
+			out, err := docx.GenerateSingle(r.Context(), f, now, workspaceDir, packetInline(stage))
 			if err != nil {
 				zw.Close()
 				writeErr(w, 500, err.Error())

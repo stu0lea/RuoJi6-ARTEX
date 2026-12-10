@@ -1,4 +1,4 @@
-package reportenhance
+package docx
 
 import (
 	"archive/zip"
@@ -18,7 +18,7 @@ import (
 	"github.com/Autumn-27/artex/report"
 )
 
-func TestGenerateProducesDocxWithoutMedia(t *testing.T) {
+func TestGenerateProducesDocxWithTemplateArtworkOnly(t *testing.T) {
 	findings := []*db.DBFinding{
 		{
 			ID:              1,
@@ -88,11 +88,30 @@ func TestGenerateProducesDocxWithoutMedia(t *testing.T) {
 	if strings.Contains(doc, "关联流量证据") {
 		t.Fatal("Word 报告不应包含流量证据章节")
 	}
+	allowed := templateMedia(t)
 	for name := range files {
-		if strings.HasPrefix(name, "word/media/") {
-			t.Fatalf("公开模板与无截图流程不应产生图片: %s", name)
+		if strings.HasPrefix(name, "word/media/") && !allowed[name] {
+			t.Fatalf("无截图流程不应新增图片: %s", name)
 		}
 	}
+	if !strings.Contains(doc, "<w:drawing>") {
+		t.Fatal("公开模板的固定流程图缺失")
+	}
+}
+
+func templateMedia(t *testing.T) map[string]bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("assets", "report-template-public.docx"))
+	if err != nil {
+		t.Fatalf("读取公开模板失败: %v", err)
+	}
+	out := make(map[string]bool)
+	for name := range readZip(t, raw) {
+		if strings.HasPrefix(name, "word/media/") {
+			out[name] = true
+		}
+	}
+	return out
 }
 
 func readZip(t *testing.T, b []byte) map[string][]byte {
@@ -129,10 +148,15 @@ func TestGenerateEmptyFindings(t *testing.T) {
 	if files["word/document.xml"] == nil {
 		t.Fatal("missing document.xml")
 	}
+	doc := string(files["word/document.xml"])
+	allowed := templateMedia(t)
 	for name := range files {
-		if strings.HasPrefix(name, "word/media/") {
-			t.Fatalf("不应产生图片: %s", name)
+		if strings.HasPrefix(name, "word/media/") && !allowed[name] {
+			t.Fatalf("空任务不应新增图片: %s", name)
 		}
+	}
+	if !strings.Contains(doc, "<w:drawing>") {
+		t.Fatal("公开模板的固定流程图缺失")
 	}
 }
 
@@ -250,11 +274,11 @@ func TestGenerateIncludesBoundPacketsBeforeScreenshot(t *testing.T) {
 	}
 	files := readZip(t, out)
 	doc := string(files["word/document.xml"])
-	reqLabel := strings.Index(doc, "请求包（证据 #31）")
+	reqLabel := strings.Index(doc, "请求包（证据ID 31）")
 	reqLine := strings.Index(doc, "GET /api/install HTTP/1.1")
-	respLabel := strings.Index(doc, "响应包（证据 #31）")
+	respLabel := strings.Index(doc, "响应包（证据ID 31）")
 	respLine := strings.Index(doc, "HTTP/1.1 200 OK")
-	drawing := strings.Index(doc, "<w:drawing")
+	drawing := strings.LastIndex(doc, "<w:drawing")
 	if reqLabel < 0 || reqLine < 0 || respLabel < 0 || respLine < 0 || drawing < 0 {
 		t.Fatalf("Word 缺少请求包、响应包或截图: req=%d reqLine=%d resp=%d respLine=%d drawing=%d",
 			reqLabel, reqLine, respLabel, respLine, drawing)

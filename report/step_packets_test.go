@@ -72,15 +72,25 @@ func TestInlineStepPacketsAttachesDeclaredBindings(t *testing.T) {
 	})})
 
 	step1 := sectionBetween(out, "### 步骤 1", "### 步骤 2")
-	if !strings.Contains(step1, "- **请求包（证据 #38）**：") || !strings.Contains(step1, "req38") ||
-		!strings.Contains(step1, "- **响应包（证据 #38）**：") || !strings.Contains(step1, "resp38") {
+	if !strings.Contains(step1, "- **请求包（证据ID 38）**：") || !strings.Contains(step1, "req38") ||
+		!strings.Contains(step1, "- **响应包（证据ID 38）**：") || !strings.Contains(step1, "resp38") {
 		t.Fatalf("步骤 1 未附上 #38 的请求/响应:\n%s", step1)
 	}
-	reqAt := strings.Index(step1, "请求包（证据 #38）")
-	respAt := strings.Index(step1, "响应包（证据 #38）")
+	if got := strings.Count(step1, "GET /baseline HTTP/1.1"); got != 1 {
+		t.Fatalf("AI 手写的 http 块应被绑定报文替换，实际出现 %d 次:\n%s", got, step1)
+	}
+	if !strings.Contains(step1, "- **证据来源**：已绑定真实流量（证据ID 38 / 用途：漏洞证明）") {
+		t.Fatalf("证据来源行应规范化:\n%s", step1)
+	}
+	reqAt := strings.Index(step1, "请求包（证据ID 38）")
+	respAt := strings.Index(step1, "响应包（证据ID 38）")
 	shotAt := strings.Index(step1, "![step-1]")
 	if reqAt < 0 || respAt < reqAt || shotAt < respAt {
 		t.Fatalf("顺序应为 请求包 → 响应包 → 截图:\n%s", step1)
+	}
+	evAt := strings.Index(step1, "- **证据来源**：")
+	if evAt < 0 || reqAt < evAt {
+		t.Fatalf("顺序应为 证据来源 → 请求包:\n%s", step1)
 	}
 
 	step2 := sectionBetween(out, "### 步骤 2", "### 步骤 3")
@@ -89,11 +99,70 @@ func TestInlineStepPacketsAttachesDeclaredBindings(t *testing.T) {
 	}
 
 	step3 := sectionBetween(out, "### 步骤 3", "## 修复建议")
-	if strings.Contains(step3, "证据 #42") || strings.Contains(step3, "req42") {
+	if strings.Contains(step3, "证据ID 42") || strings.Contains(step3, "req42") {
 		t.Fatalf("未声明的 #42 不应附加:\n%s", step3)
 	}
 	if !strings.Contains(step3, "只观察") {
 		t.Fatalf("无绑定步骤正文不应丢失:\n%s", step3)
+	}
+}
+
+func TestInlineStepPacketsCanonicalEvidenceSource(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：基线\n\n" +
+		"- **证据来源（已绑定真实流量 binding 30 / traffic_id `1796830249-0775`，role=baseline）**：\n\n" +
+		"  真实响应（binding 30）：\n\n" +
+		"  ```http\n  HTTP/1.1 200 OK\n  ```\n\n" +
+		"![步骤 1 截图](findings/screenshots/finding-1-step-1.png)\n"
+	binding := testBinding(30, "GET", "/api/install")
+	binding.Role = "baseline"
+	binding.Snapshot.SourceTrafficID = "1796830249-0775"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{binding}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-30":  "req30",
+		"response-30": "resp30",
+	})})
+
+	want := "- **证据来源**：已绑定真实流量（证据ID 30 / 流量ID 1796830249-0775 / 用途：对照基线）"
+	if !strings.Contains(out, want) {
+		t.Fatalf("证据来源应为 %q:\n%s", want, out)
+	}
+	if strings.Contains(out, "**证据来源（") {
+		t.Fatalf("旧的括号式证据来源不应残留:\n%s", out)
+	}
+	evAt := strings.Index(out, want)
+	reqAt := strings.Index(out, "请求包（证据ID 30 / 流量ID 1796830249-0775）")
+	shotAt := strings.Index(out, "![步骤 1 截图]")
+	if evAt < 0 || reqAt < evAt || shotAt < reqAt {
+		t.Fatalf("顺序应为 证据来源 → 请求包 → 截图:\n%s", out)
+	}
+}
+
+func TestInlineStepPacketsDecoratedEvidenceWithoutColon(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：同族\n\n" +
+		"- **证据来源（已绑定真实流量 binding 28 / traffic_id `x`，role=supporting）**，响应体节选（原样）：\n\n" +
+		"  ```text\n  agent-excerpt\n  ```\n\n" +
+		"- **截图**：\n\n" +
+		"![步骤 1](findings/screenshots/a.png)\n"
+	binding := testBinding(28, "GET", "/category")
+	binding.Role = "supporting"
+	binding.Snapshot.SourceTrafficID = "1796830231-0730"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{binding}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-28":  "req28",
+		"response-28": "resp28",
+	})})
+
+	want := "- **证据来源**：已绑定真实流量（证据ID 28 / 流量ID 1796830231-0730 / 用途：辅助证据）"
+	if !strings.Contains(out, want) {
+		t.Fatalf("无冒号的装饰证据来源应规范化:\n%s", out)
+	}
+	if strings.Contains(out, "**证据来源（") {
+		t.Fatalf("旧括号式证据来源不应残留:\n%s", out)
+	}
+	if strings.Contains(out, "响应体节选") || strings.Contains(out, "agent-excerpt") {
+		t.Fatalf("证据来源后的 AI 正文应删除:\n%s", out)
 	}
 }
 
@@ -141,13 +210,19 @@ func TestInlineStepPacketsUsesDecoratedEvidenceAndKeepsScreenshotCaption(t *test
 		"response-27": "resp27",
 	})})
 
-	if strings.Contains(out, "证据 #26") || strings.Contains(out, "req26") {
+	if strings.Contains(out, "证据ID 26") || strings.Contains(out, "req26") {
 		t.Fatalf("其他句子里提到的 binding 26 不应被附加:\n%s", out)
 	}
-	if !strings.Contains(out, "请求包（证据 #27）") || !strings.Contains(out, "resp27") {
+	if !strings.Contains(out, "请求包（证据ID 27）") || !strings.Contains(out, "resp27") {
 		t.Fatalf("未识别带括号的证据来源 binding 27:\n%s", out)
 	}
-	reqAt := strings.Index(out, "请求包（证据 #27）")
+	if strings.Contains(out, "响应体摘要") {
+		t.Fatalf("证据来源下的说明文字应删除:\n%s", out)
+	}
+	if !strings.Contains(out, "- **证据来源**：已绑定真实流量（证据ID 27 / 用途：漏洞证明）") {
+		t.Fatalf("证据来源行应规范化:\n%s", out)
+	}
+	reqAt := strings.Index(out, "请求包（证据ID 27）")
 	captionAt := strings.Index(out, "- **浏览器直接访问同一 URL 的页面回显**")
 	shotAt := strings.Index(out, "![步骤 1 截图]")
 	afterAt := strings.Index(out, "- **解析出的字段**")
@@ -157,7 +232,7 @@ func TestInlineStepPacketsUsesDecoratedEvidenceAndKeepsScreenshotCaption(t *test
 	}
 }
 
-func TestInlineStepPacketsFollowEvidenceBlock(t *testing.T) {
+func TestInlineStepPacketsReplacesEvidenceBlockBody(t *testing.T) {
 	report := "## 复现步骤\n\n" +
 		"### 步骤 1：读取\n\n" +
 		"- **操作**：匿名请求文件。\n" +
@@ -176,18 +251,144 @@ func TestInlineStepPacketsFollowEvidenceBlock(t *testing.T) {
 	})})
 
 	detailAt := strings.Index(out, "hello")
-	reqAt := strings.Index(out, "请求包（证据 #5）")
-	respAt := strings.Index(out, "响应包（证据 #5）")
+	reqAt := strings.Index(out, "请求包（证据ID 5）")
+	respAt := strings.Index(out, "响应包（证据ID 5）")
 	captionAt := strings.Index(out, "- **截图**")
 	shotAt := strings.Index(out, "![步骤 1 截图]")
 	afterAt := strings.Index(out, "- **结论**")
-	if reqAt < 0 || detailAt < 0 || reqAt < detailAt || respAt < reqAt ||
+	if detailAt >= 0 {
+		t.Fatalf("证据块内的正文应随块删除:\n%s", out)
+	}
+	if reqAt < 0 || respAt < reqAt ||
 		captionAt < respAt || shotAt < captionAt || afterAt < shotAt {
-		t.Fatalf("顺序应为 证据来源块 → 请求包 → 响应包 → 截图标题 → 截图 → 后续分析: detail=%d req=%d resp=%d caption=%d shot=%d after=%d\n%s",
-			detailAt, reqAt, respAt, captionAt, shotAt, afterAt, out)
+		t.Fatalf("顺序应为 证据来源行 → 请求包 → 响应包 → 截图标题 → 截图 → 后续分析: req=%d resp=%d caption=%d shot=%d after=%d\n%s",
+			reqAt, respAt, captionAt, shotAt, afterAt, out)
 	}
 	if strings.Count(out, "\n- **截图**") != 1 {
 		t.Fatalf("截图标题重复:\n%s", out)
+	}
+}
+
+func TestInlineStepPacketsKeepsAgentEvidenceWhenBindingMissing(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：验证\n\n" +
+		"- **证据来源**：binding 39、40。\n\n" +
+		"  响应体原文：\n" +
+		"  ```text\n" +
+		"  agent-copied\n" +
+		"  ```\n"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{testBinding(39, "GET", "/a")}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-39":  "req39",
+		"response-39": "resp39",
+	})})
+
+	if !strings.Contains(out, "agent-copied") || !strings.Contains(out, "响应体原文") {
+		t.Fatalf("绑定只命中一部分时不应删除 agent 原文:\n%s", out)
+	}
+	if !strings.Contains(out, "请求包（证据ID 39）") {
+		t.Fatalf("已命中的 #39 仍应附上:\n%s", out)
+	}
+}
+
+func TestInlineStepPacketsKeepsAgentTranscriptWithoutBindings(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：手工复现\n\n" +
+		"- **操作**：本步骤没有引用任何已绑定流量。\n\n" +
+		"```http\nGET /manual HTTP/1.1\nHost: example.com\n```\n\n" +
+		"- **截图**：\n\n" +
+		"  ![步骤 1 截图](findings/screenshots/finding-1-step-1.png)\n"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{testBinding(5, "GET", "/f")}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-5":  "req5",
+		"response-5": "resp5",
+	})})
+
+	if !strings.Contains(out, "```http\nGET /manual HTTP/1.1") {
+		t.Fatalf("无绑定步骤的 agent 报文应原样保留:\n%s", out)
+	}
+	if strings.Contains(out, "证据ID 5") {
+		t.Fatalf("未声明的绑定不应附加:\n%s", out)
+	}
+}
+
+func TestInlineStepPacketsDropsDanglingTranscriptCaption(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：验证\n\n" +
+		"- **证据来源**：binding 38。\n" +
+		"- **实际结果**：见下方报文。\n\n" +
+		"真实响应（binding 38，节选）：\n\n" +
+		"```http\nHTTP/1.1 200 OK\n```\n\n" +
+		"- **截图**：\n\n" +
+		"  ![步骤 1 截图](findings/screenshots/finding-1-step-1.png)\n"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{testBinding(38, "GET", "/a")}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-38":  "req38",
+		"response-38": "resp38",
+	})})
+
+	if strings.Contains(out, "真实响应（binding 38") {
+		t.Fatalf("悬空的报文引导语应删除:\n%s", out)
+	}
+	if got := strings.Count(out, "HTTP/1.1 200 OK"); got != 1 {
+		t.Fatalf("响应头应只保留绑定快照的一份，实际 %d 次:\n%s", got, out)
+	}
+}
+
+func TestInlineStepPacketsDropsBareFenceAfterTranscriptCaption(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：验证\n\n" +
+		"- **证据来源**：binding 41。\n\n" +
+		"真实响应体片段（binding 41，共 46397 字节，此处为开头）：\n" +
+		"```\n" +
+		"agent-excerpt\n" +
+		"```\n\n" +
+		"已确证泄露的字段：\n\n" +
+		"| 类别 | 值 |\n|---|---|\n| 表名 | content_news |\n"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{testBinding(41, "GET", "/category")}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-41":  "req41",
+		"response-41": "resp41",
+	})})
+
+	if strings.Contains(out, "真实响应体片段") || strings.Contains(out, "agent-excerpt") {
+		t.Fatalf("裸围栏的 agent 报文片段应随引导语删除:\n%s", out)
+	}
+	if !strings.Contains(out, "resp41") {
+		t.Fatalf("绑定响应应保留:\n%s", out)
+	}
+	if strings.Contains(out, "已确证泄露的字段") {
+		t.Fatalf("证据来源分组下的派生说明应删除:\n%s", out)
+	}
+}
+
+func TestInlineStepPacketsDropsEvidenceResidualBeforeScreenshot(t *testing.T) {
+	report := "## 复现步骤\n\n" +
+		"### 步骤 1：验证\n\n" +
+		"- **证据来源**：binding 42。\n\n" +
+		"浏览器型 UA 的匿名请求：\n\n" +
+		"> gzip 压缩后的长度与正文一致。\n\n" +
+		"- **截图**：\n\n" +
+		"![步骤 1 截图](findings/screenshots/finding-1-step-1.png)\n\n" +
+		"- **结论**：匿名访问成功。\n"
+	f := &db.DBFinding{ID: 1, TrafficBindings: []db.FindingTrafficBinding{testBinding(42, "GET", "/admin")}}
+	out := inlineStepPackets(report, f, InlineOptions{Load: fakeLoader(map[string]string{
+		"request-42":  "req42",
+		"response-42": "resp42",
+	})})
+
+	for _, gone := range []string{"浏览器型 UA", "gzip 压缩后的长度"} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("证据来源与截图之间的说明应删除 %q:\n%s", gone, out)
+		}
+	}
+	evAt := strings.Index(out, "- **证据来源**：")
+	respAt := strings.Index(out, "响应包（证据ID 42）")
+	captionAt := strings.Index(out, "- **截图**")
+	shotAt := strings.Index(out, "![步骤 1 截图]")
+	afterAt := strings.Index(out, "- **结论**")
+	if evAt < 0 || respAt < evAt || captionAt < respAt || shotAt < captionAt || afterAt < shotAt {
+		t.Fatalf("顺序应为 证据来源 → 响应包 → 截图 → 结论:\n%s", out)
 	}
 }
 
@@ -203,11 +404,26 @@ func TestInlineStepPacketsWithoutEvidenceFallsBackToScreenshot(t *testing.T) {
 		"response-6": "resp6",
 	})})
 
-	reqAt := strings.Index(out, "请求包（证据 #6）")
+	reqAt := strings.Index(out, "请求包（证据ID 6）")
 	shotAt := strings.Index(out, "![步骤 1 截图]")
 	afterAt := strings.Index(out, "补充说明")
 	if reqAt < 0 || shotAt < reqAt || afterAt < shotAt {
 		t.Fatalf("无证据来源时应回退到截图前插入: req=%d shot=%d after=%d\n%s", reqAt, shotAt, afterAt, out)
+	}
+}
+
+func TestLocalizeEvidenceTerms(t *testing.T) {
+	in := "所有报文见 binding 38/39（traffic_id x，role=proof），响应正文见 binding 40 原文。"
+	out := localizeEvidenceTerms(in)
+	for _, gone := range []string{"binding", "traffic_id", "role="} {
+		if strings.Contains(out, gone) {
+			t.Fatalf("英文术语 %q 未翻译:\n%s", gone, out)
+		}
+	}
+	for _, want := range []string{"证据ID 38/39", "流量ID", "用途：漏洞证明", "证据ID 40"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("缺少中文术语 %q:\n%s", want, out)
+		}
 	}
 }
 
@@ -270,7 +486,7 @@ func TestDefaultResponseCapIsShorterThanRequest(t *testing.T) {
 	if !strings.Contains(out, big) {
 		t.Fatalf("请求包不应被截断:\n%s", out)
 	}
-	respStart := strings.Index(out, "响应包（证据 #11）")
+	respStart := strings.Index(out, "响应包（证据ID 11）")
 	if respStart < 0 {
 		t.Fatalf("缺少响应包:\n%s", out)
 	}
@@ -300,10 +516,13 @@ func TestFindingsMarkdownForDocxDropsInternalSectionsKeepsSteps(t *testing.T) {
 			t.Fatalf("Word 报告不应包含 %q:\n%s", gone, out)
 		}
 	}
-	for _, keep := range []string{"## 复现步骤", "### 步骤 1：验证", "- **操作**：访问。", "请求包（证据 #9）", "req9", "resp9", "- **截图**：", "## 根因分析", "## 修复建议"} {
+	for _, keep := range []string{"## 复现步骤", "### 步骤 1：验证", "- **操作**：访问。", "- **证据来源**：已绑定真实流量（证据ID 9 / 用途：漏洞证明）", "请求包（证据ID 9）", "req9", "resp9", "- **截图**：", "## 根因分析", "## 修复建议"} {
 		if !strings.Contains(out, keep) {
 			t.Fatalf("Word 报告丢失 %q:\n%s", keep, out)
 		}
+	}
+	if strings.Contains(out, "- **流量**：") {
+		t.Fatalf("Word 报告不应再输出「流量」分组标题:\n%s", out)
 	}
 }
 

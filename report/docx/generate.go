@@ -1,4 +1,4 @@
-package reportenhance
+package docx
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/report"
-	"github.com/Autumn-27/artex/reportenhance/md2docx"
+	"github.com/Autumn-27/artex/report/docx/md2docx"
 )
 
 // GenerateOptions 是生成一份 Word 报告所需的任务信息。
@@ -45,7 +45,7 @@ func Generate(ctx context.Context, opts GenerateOptions, findings []*db.DBFindin
 		return nil, err
 	}
 	if source != "embedded" {
-		log.Printf("[reportenhance] 使用运行时 Word 模板: %s", source)
+		log.Printf("[report/docx] 使用运行时 Word 模板: %s", source)
 	}
 	out, err := md2docx.Render(tpl, data)
 	if err != nil {

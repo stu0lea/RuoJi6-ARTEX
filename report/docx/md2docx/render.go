@@ -27,6 +27,8 @@ var (
 	controlRe        = regexp.MustCompile(`^\{%\s*(?:p\s+)?(for|if|elif|else|endfor|endif)\b(.*?)%\}$`)
 	tagRe            = regexp.MustCompile(`\{\{\s*(.*?)\s*\}\}`)
 	rIDRe            = regexp.MustCompile(`Id="rId(\d+)"`)
+	mediaNameRe      = regexp.MustCompile(`^word/media/image(\d+)\.[^.]+$`)
+	docPrIDRe        = regexp.MustCompile(`<wp:docPr\b[^>]*\sid="(\d+)"`)
 	groupIdxRe       = regexp.MustCompile(`groups\[(\d+)\]`)
 	groupLengthRe    = regexp.MustCompile(`groups\|length\s*>\s*(\d+)`)
 	word14IdentityRe = regexp.MustCompile(`\s+w14:(?:paraId|textId)="[^"]*"`)
@@ -96,6 +98,29 @@ func readPackage(template []byte) (*docxPackage, error) {
 		for _, m := range rIDRe.FindAllSubmatch(rels, -1) {
 			if n, err := strconv.Atoi(string(m[1])); err == nil && n > p.relSeq {
 				p.relSeq = n
+			}
+		}
+	}
+	// 模板通常自带 logo 等图片。从模板已有最大编号继续，避免新截图
+	// 以同名 word/media/imageN.* 覆盖模板资源。
+	for name := range p.entries {
+		m := mediaNameRe.FindStringSubmatch(name)
+		if m == nil {
+			continue
+		}
+		if n, err := strconv.Atoi(m[1]); err == nil && n > p.mediaSeq {
+			p.mediaSeq = n
+		}
+	}
+	// 同理，模板里已有的绘图对象也有自己的 docPr id。继续使用模板中
+	// 的最大编号，避免自定义模板插图后与生成截图发生 ID 冲突。
+	for name, data := range p.entries {
+		if !strings.HasPrefix(name, "word/") || !strings.HasSuffix(name, ".xml") {
+			continue
+		}
+		for _, m := range docPrIDRe.FindAllSubmatch(data, -1) {
+			if n, err := strconv.Atoi(string(m[1])); err == nil && n > p.docPrSeq {
+				p.docPrSeq = n
 			}
 		}
 	}
@@ -635,7 +660,7 @@ func expandGroupTable(tbl string, count int) string {
 		i = end
 	}
 	if maxIdx < 0 || count <= maxIdx+1 {
-		return tbl
+		return trimGroupTableRows(tbl, count)
 	}
 
 	master := tbl[masterStart:masterEnd]
@@ -652,7 +677,46 @@ func expandGroupTable(tbl string, count int) string {
 		row = word14IdentityRe.ReplaceAllString(row, "")
 		add.WriteString(row)
 	}
-	return tbl[:masterEnd] + add.String() + tbl[masterEnd:]
+	return trimGroupTableRows(tbl[:masterEnd]+add.String()+tbl[masterEnd:], count)
+}
+
+// trimGroupTableRows 删除模板里未被实际漏洞用到的占位行，避免表格底部出现空行。
+func trimGroupTableRows(tbl string, count int) string {
+	var out strings.Builder
+	last := 0
+	for i := 0; i < len(tbl); {
+		idx := strings.Index(tbl[i:], "<w:tr")
+		if idx < 0 {
+			break
+		}
+		start := i + idx
+		if !hasOpenTag(tbl, start, "w:tr") {
+			i = start + len("<w:tr")
+			continue
+		}
+		end := findElementEnd(tbl, start, "w:tr")
+		if end < 0 {
+			break
+		}
+		drop := false
+		for _, m := range groupIdxRe.FindAllStringSubmatch(tbl[start:end], -1) {
+			n, _ := strconv.Atoi(m[1])
+			if n >= count {
+				drop = true
+				break
+			}
+		}
+		if drop {
+			out.WriteString(tbl[last:start])
+			last = end
+		}
+		i = end
+	}
+	if last == 0 {
+		return tbl
+	}
+	out.WriteString(tbl[last:])
+	return out.String()
 }
 
 // replaceTagsInXML 在表格单元格里替换标量标签，保留原有 run 格式。

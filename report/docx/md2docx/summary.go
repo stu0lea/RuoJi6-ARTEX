@@ -26,9 +26,8 @@ type summaryFinding struct {
 }
 
 type parsedSummaryFinding struct {
-	vuln     Vuln
-	category string
-	meta     map[string]string
+	vuln Vuln
+	meta map[string]string
 }
 
 // parseSummaryReport 识别「漏洞发现汇总报告」并拆出每个 ### N. [SEV] 章节。
@@ -140,10 +139,15 @@ func fromSummaryReport(sr *summaryReport, baseDir string, opts ConvertOptions) *
 		date = cnDate(preambleMeta["生成时间"])
 	}
 
+	type groupKey struct {
+		system string
+		name   string
+	}
+
 	bySystem := map[string][]Vuln{}
 	var order []string
-	groupCount := map[string]int{}
-	groupSev := map[string]string{}
+	groupCount := map[groupKey]int{}
+	groupSev := map[groupKey]string{}
 	firstURL := ""
 
 	for _, sf := range sr.findings {
@@ -174,10 +178,13 @@ func fromSummaryReport(sr *summaryReport, baseDir string, opts ConvertOptions) *
 		}
 		bySystem[sys] = append(bySystem[sys], v)
 
-		cls := pf.category
-		groupCount[cls]++
-		if old := groupSev[cls]; old == "" || severityRank(sev) < severityRank(old) {
-			groupSev[cls] = sev
+		// Use the finding's original name in the summary table. Grouping by
+		// category merges unrelated findings and can promote the whole group to
+		// the highest severity, which makes the table contradict the counts above.
+		key := groupKey{system: sys, name: v.Title}
+		groupCount[key]++
+		if old := groupSev[key]; old == "" || severityRank(sev) < severityRank(old) {
+			groupSev[key] = sev
 		}
 
 		if firstURL == "" && v.Location != "" && v.Location != "见详细报告" {
@@ -197,22 +204,26 @@ func fromSummaryReport(sr *summaryReport, baseDir string, opts ConvertOptions) *
 		data.Systems = append(data.Systems, System{Name: name, Vulns: bySystem[name]})
 	}
 
-	classes := make([]string, 0, len(groupCount))
-	for c := range groupCount {
-		classes = append(classes, c)
+	keys := make([]groupKey, 0, len(groupCount))
+	for k := range groupCount {
+		keys = append(keys, k)
 	}
-	sort.SliceStable(classes, func(i, j int) bool {
-		ri, rj := severityRank(groupSev[classes[i]]), severityRank(groupSev[classes[j]])
+	sort.SliceStable(keys, func(i, j int) bool {
+		ri, rj := severityRank(groupSev[keys[i]]), severityRank(groupSev[keys[j]])
 		if ri != rj {
 			return ri < rj
 		}
-		return classes[i] < classes[j]
+		if keys[i].system != keys[j].system {
+			return keys[i].system < keys[j].system
+		}
+		return keys[i].name < keys[j].name
 	})
-	for _, c := range classes {
+	for _, k := range keys {
 		data.Groups = append(data.Groups, Group{
-			Name:     c,
-			Count:    groupCount[c],
-			Severity: severityCN(groupSev[c]),
+			System:   k.system,
+			Name:     k.name,
+			Count:    groupCount[k],
+			Severity: severityCN(groupSev[k]),
 		})
 	}
 
@@ -249,10 +260,6 @@ func parseSummaryFinding(sf summaryFinding, baseDir string) parsedSummaryFinding
 		desc = blocksToParas(blocks, baseDir)
 	}
 
-	category := strings.TrimSpace(meta["类别"])
-	if category == "" {
-		category = title
-	}
 	return parsedSummaryFinding{
 		vuln: Vuln{
 			Title:    title,
@@ -261,8 +268,7 @@ func parseSummaryFinding(sf summaryFinding, baseDir string) parsedSummaryFinding
 			After:    after,
 			Severity: severityCN(sf.severity),
 		},
-		category: category,
-		meta:     meta,
+		meta: meta,
 	}
 }
 

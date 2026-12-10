@@ -53,11 +53,17 @@ var (
 	stepHeadingRe  = regexp.MustCompile(`^###\s*步骤\s*(\d+)\s*[：:、.．]\s*(.+)$`)
 	declaredStepRe = regexp.MustCompile(`本步骤(?:使用|绑定|引用)[^\n]*`)
 	// Accept both "**证据来源**：" and the decorated
-	// "**证据来源（已绑定真实流量 binding 31 ...）**：" form. Without the
+	// "**证据来源（已绑定真实流量 binding 31 ...）**：" form, with or without
+	// a trailing colon (agents also use "**）**，响应体节选"). Without the
 	// parenthetical branch the whole step became the source and comparison
 	// sentences could attach unrelated packets.
-	evidenceSrcRe = regexp.MustCompile(`\*\*证据来源[^*\n]*\*\*[：:][^\n]*`)
+	evidenceSrcRe = regexp.MustCompile(`\*\*证据来源[^*\n]*\*\*[^\n]*`)
 	bindingRefRe  = regexp.MustCompile(`(?i)\bbinding\s*#?\s*(\d+(?:\s*[/、,，]\s*#?\d+)*)`)
+	// httpLeadInRe matches the one-line caption an agent puts in front of a raw
+	// transcript, e.g. "响应报文头：" or "真实响应（binding 38，节选）：". The
+	// fence is replaced by the bound snapshot, so the caption would otherwise
+	// dangle in front of whatever follows.
+	httpLeadInRe  = regexp.MustCompile(`^(?:(?:真实)?请求|(?:真实)?响应)(?:报文|包|头|体|行)?(?:片段|节选)?(?:[（(][^）)]*[）)])?\s*[：:]$`)
 	imageLineRe   = regexp.MustCompile(`^\s*!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$`)
 	captionLineRe = regexp.MustCompile(`^[-*]\s+\*\*[^\n]*\*\*[^\n]*$`)
 )
@@ -167,15 +173,25 @@ func inlineStepPackets(md string, f *db.DBFinding, opt InlineOptions) string {
 				matched++
 			}
 		}
+		// The agent-written evidence block is only redundant when every binding
+		// it declares produced a packet. A partially resolvable step keeps the
+		// original prose: a stale binding must never delete the only evidence
+		// the report carries, even if that leaves a duplicate transcript.
+		allResolved := matched > 0 && matched == len(ids)
 
 		out = append(out, lines[sp.head])
 		if matched > 0 {
-			// The page hides raw ```http blocks inside steps because the bound
-			// packets below are the authoritative transcript. Insert them right
-			// after the 「证据来源」 block so every step reads
-			// 正文 → 证据来源 → 请求包 → 响应包 → 截图, even when the evidence
-			// block itself carries indented details or code fences.
-			out = append(out, insertAfterEvidence(stripHTTPBlocks(body), blocks)...)
+			// Bound packets are the authoritative transcript, so drop the
+			// agent's copy and normalise the section to
+			// 正文 → 证据来源 → 请求包 → 响应包 → 截图.
+			step := body
+			if allResolved {
+				step = stripHTTPBlocks(trimEvidenceResidual(step))
+				if line := canonicalEvidenceSource(ids, byID); line != "" {
+					step = rewriteEvidenceSource(step, line)
+				}
+			}
+			out = append(out, insertAfterEvidence(step, blocks)...)
 		} else {
 			out = append(out, body...)
 		}
@@ -211,6 +227,90 @@ func bindingIDsFromText(text string) []int64 {
 		}
 	}
 	return ids
+}
+
+// canonicalEvidenceSource renders the 「证据来源」 field from the resolved
+// bindings, e.g. "已绑定真实流量（证据ID 30 / 流量ID 1796830249-0775
+// / 用途：对照基线）". It replaces the agent-written bracket decoration so the
+// report reads the same on the finding page, in Markdown and in Word. Returns
+// "" when no binding resolves.
+func canonicalEvidenceSource(ids []int64, byID map[int64]*db.FindingTrafficBinding) string {
+	parts := make([]string, 0, len(ids))
+	for _, id := range ids {
+		b, ok := byID[id]
+		if !ok {
+			continue
+		}
+		part := fmt.Sprintf("证据ID %d", b.ID)
+		if tid := strings.TrimSpace(b.Snapshot.SourceTrafficID); tid != "" {
+			part += " / 流量ID " + tid
+		}
+		if role := evidenceRoleLabel(b.Role); role != "" {
+			part += " / 用途：" + role
+		}
+		parts = append(parts, part)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "**证据来源**：已绑定真实流量（" + strings.Join(parts, "；") + "）"
+}
+
+// evidenceRoleLabel translates the stored role into the report's Chinese
+// wording. Unknown roles are kept verbatim rather than dropped.
+func evidenceRoleLabel(role string) string {
+	switch strings.ToLower(strings.TrimSpace(role)) {
+	case "":
+		return ""
+	case "baseline":
+		return "对照基线"
+	case "proof":
+		return "漏洞证明"
+	case "supporting":
+		return "辅助证据"
+	case "verification":
+		return "复验"
+	default:
+		return strings.TrimSpace(role)
+	}
+}
+
+var (
+	bindingTermRe   = regexp.MustCompile(`(?i)\bbinding\s*#?\s*(\d+(?:\s*[/、,，]\s*#?\d+)*)`)
+	trafficIDTermRe = regexp.MustCompile(`(?i)\btraffic_id\b`)
+	roleTermRe      = regexp.MustCompile(`(?i)\brole\s*=\s*([a-z_-]+)`)
+)
+
+// localizeEvidenceTerms translates the stored English terms wherever the agent
+// also used them in prose, so a report does not mix 「证据ID」 with a stray
+// "binding 38" or "role=proof".
+func localizeEvidenceTerms(md string) string {
+	if md == "" {
+		return md
+	}
+	md = bindingTermRe.ReplaceAllString(md, "证据ID $1")
+	md = trafficIDTermRe.ReplaceAllString(md, "流量ID")
+	md = roleTermRe.ReplaceAllStringFunc(md, func(m string) string {
+		sub := roleTermRe.FindStringSubmatch(m)
+		return "用途：" + evidenceRoleLabel(sub[1])
+	})
+	return md
+}
+
+// rewriteEvidenceSource replaces an existing 「证据来源」 field with the
+// canonical line, preserving the leading list marker and indentation.
+func rewriteEvidenceSource(lines []string, canonical string) []string {
+	if canonical == "" {
+		return lines
+	}
+	out := append([]string(nil), lines...)
+	for i, line := range out {
+		if evidenceSrcRe.MatchString(line) {
+			out[i] = evidenceSrcRe.ReplaceAllString(line, canonical)
+			break
+		}
+	}
+	return out
 }
 
 // stripWordExcludedSections removes H2 chapters that are internal working
@@ -399,7 +499,7 @@ func packetBlocks(f *db.DBFinding, b *db.FindingTrafficBinding, opt InlineOption
 			head = b.Snapshot.RespHead
 		}
 		head = strings.TrimRight(head, "\r\n")
-		label := fmt.Sprintf("- **%s包（证据 #%d）**：", side.label, b.ID)
+		label := packetLabel(side.label, b)
 		pkt := opt.Load(f, b, side.key)
 		if pkt.Err != nil {
 			out = append(out, "", label+"暂不可读。")
@@ -447,8 +547,19 @@ func packetBlocks(f *db.DBFinding, b *db.FindingTrafficBinding, opt InlineOption
 	return out
 }
 
+// packetLabel names the packet by both locators: the binding ID is the
+// evidence/<finding>/<binding>/ directory inside a ZIP export, and the traffic
+// ID is the source record in the capture database.
+func packetLabel(side string, b *db.FindingTrafficBinding) string {
+	if tid := strings.TrimSpace(b.Snapshot.SourceTrafficID); tid != "" {
+		return fmt.Sprintf("- **%s包（证据ID %d / 流量ID %s）**：", side, b.ID, tid)
+	}
+	return fmt.Sprintf("- **%s包（证据ID %d）**：", side, b.ID)
+}
+
 // stripHTTPBlocks removes fenced ```http blocks, matching the finding page
-// (raw HTTP transcripts are re-rendered from the bound snapshot instead).
+// (raw HTTP transcripts are re-rendered from the bound snapshot instead). A
+// short caption introducing the fence is removed with it.
 func stripHTTPBlocks(lines []string) []string {
 	out := make([]string, 0, len(lines))
 	for i := 0; i < len(lines); i++ {
@@ -458,10 +569,23 @@ func stripHTTPBlocks(lines []string) []string {
 			out = append(out, lines[i])
 			continue
 		}
+		last := len(out) - 1
+		for last >= 0 && strings.TrimSpace(out[last]) == "" {
+			last--
+		}
+		hasLeadIn := last >= 0 && httpLeadInRe.MatchString(strings.TrimSpace(out[last]))
 		info := strings.TrimSpace(strings.TrimLeft(t, "`~"))
-		if !strings.HasPrefix(strings.ToLower(info), "http") {
+		// A bare fence is also an agent transcript when it directly follows a
+		// packet caption such as "真实响应体片段（binding 41...）：".
+		if !strings.HasPrefix(strings.ToLower(info), "http") && !hasLeadIn {
 			out = append(out, lines[i])
 			continue
+		}
+		if hasLeadIn {
+			out = out[:last]
+			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				out = out[:len(out)-1]
+			}
 		}
 		for i++; i < len(lines); i++ {
 			if fenceCloses(strings.TrimSpace(lines[i]), mark) {
@@ -470,6 +594,39 @@ func stripHTTPBlocks(lines []string) []string {
 		}
 	}
 	return out
+}
+
+// trimEvidenceResidual drops everything between a step's 「证据来源」 line and
+// its screenshot. Bound packets re-render from the snapshot, so the agent's
+// notes, copied transcripts and derived excerpts are redundant there. Content
+// after the screenshot is analysis of the finished step and is kept.
+func trimEvidenceResidual(lines []string) []string {
+	for i, line := range lines {
+		if !evidenceSrcRe.MatchString(line) {
+			continue
+		}
+
+		shotStart := len(lines)
+		for j := i + 1; j < len(lines); j++ {
+			if !imageLineRe.MatchString(lines[j]) {
+				continue
+			}
+			shotStart = j
+			if k := previousNonBlank(lines, j); k > i && isScreenshotCaption(strings.TrimSpace(lines[k])) {
+				shotStart = k
+			}
+			break
+		}
+
+		out := make([]string, 0, i+1+len(lines)-shotStart)
+		out = append(out, lines[:i+1]...)
+		if shotStart < len(lines) {
+			out = append(out, "")
+			out = append(out, lines[shotStart:]...)
+		}
+		return out
+	}
+	return lines
 }
 
 // insertAfterEvidence places the bound packets immediately after the step's

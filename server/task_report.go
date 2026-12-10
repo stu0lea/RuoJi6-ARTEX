@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/reportenhance"
+	"github.com/Autumn-27/artex/report/docx"
 )
 
 type docxJob struct {
@@ -87,8 +87,8 @@ func (s *Server) generateDocx(taskID string) ([]byte, error) {
 		return nil, err
 	}
 	workspaceDir := filepath.Join(s.m.dir, "tasks", taskID)
-	return reportenhance.Generate(context.Background(),
-		reportenhance.GenerateOptions{
+	return docx.Generate(context.Background(),
+		docx.GenerateOptions{
 			TaskDesc: task.Description,
 			Date:     time.Now().Format("2006年1月2日"),
 			Inline:   packetInline(stage),

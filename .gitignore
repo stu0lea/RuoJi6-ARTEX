@@ -53,6 +53,12 @@ Thumbs.db
 # Docker 部署生成的本地环境与升级回滚快照（含密码/密钥/数据库备份，绝不提交）
 .env
 .artex-deploy/
+
+# 本地 Word 报告模板（可能含客户样式，不提交；公开兜底模板 report/docx/assets/report-template-public.docx 保留）
+/data/report-template.docx
+/data/report-templates/
+/report/docx/assets/report-template.docx
+
 # 本地 Windows Docker Desktop 部署覆盖（禁用透明网关；Linux 部署请删除该文件）
 /docker-compose.override.yml
 # 本地调试/报告校验产物

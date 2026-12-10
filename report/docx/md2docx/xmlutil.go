@@ -420,6 +420,11 @@ func insertParagraphProperty(pPr, property string, successors []string) string {
 
 // addWordWrapToParagraph 在保留原段落内容的前提下补 wordWrap。
 func addWordWrapToParagraph(p string) string {
+	if info, ok := parseTag(p, 0); ok && info.selfClosing {
+		// WPS 会把无内容的空段落保存成 <w:p .../>。它没有文本可换行，
+		// 原样保留即可，展开成 <w:p>...</w:p> 容易被错误拼成非法 XML。
+		return p
+	}
 	parts := parseParagraph(p)
 	if parts.pPr != "" {
 		return parts.open + withWordWrap(parts.pPr) + parts.body + "</w:p>"

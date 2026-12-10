@@ -1,4 +1,4 @@
-package reportenhance
+package docx
 
 import (
 	_ "embed"

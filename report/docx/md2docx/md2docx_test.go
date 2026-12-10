@@ -33,7 +33,7 @@ func writePNG(t *testing.T, path string, w, h int) {
 }
 
 // testTemplate 读取仓库内置的公开模板。md2docx 自身不内嵌模板，
-// 由 reportenhance 或命令行工具负责选择模板。
+// 由 report/docx 或命令行工具负责选择模板。
 func testTemplate(t *testing.T) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join("..", "assets", "report-template-public.docx"))
@@ -150,18 +150,22 @@ func TestParseEmptySummaryReport(t *testing.T) {
 
 func TestPublicTemplateIsNeutral(t *testing.T) {
 	files := unzip(t, testTemplate(t))
-	for name := range files {
-		if strings.HasPrefix(name, "word/media/") {
-			t.Fatalf("公开模板不应包含图片: %s", name)
-		}
-	}
 	doc := string(files["word/document.xml"])
-	for _, bad := range []string{"天融信", "Topsec", "TopScanner"} {
-		if strings.Contains(doc, bad) {
-			t.Fatalf("公开模板仍包含公司标识 %q", bad)
+	if files["word/media/image1.png"] == nil {
+		t.Fatal("公开模板缺少中性的评估流程图")
+	}
+	for name, data := range files {
+		if !strings.HasSuffix(name, ".xml") {
+			continue
+		}
+		text := string(data)
+		for _, bad := range []string{"ARTEX", "QIHOO", "绿盟", "天融信", "Topsec", "TopScanner", "KSO", "docx4j", "WPS"} {
+			if strings.Contains(text, bad) {
+				t.Fatalf("%s 仍包含公司或工具标识 %q", name, bad)
+			}
 		}
 	}
-	for _, want := range []string{"{{ project_name }}", "{{ critical }}", "groups[0]"} {
+	for _, want := range []string{"{{ project_name }}", "{{ critical }}", "groups[0]", "groups[0].system"} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("公开模板缺少标签 %q", want)
 		}
@@ -191,7 +195,7 @@ func TestRenderPublicTemplate(t *testing.T) {
 			t.Fatalf("template tag left in document: %s", bad)
 		}
 	}
-	for _, want := range []string{"某单位门户网站渗透测试", "SQL 注入", "高危", "图 1  注入回显", "<w:tbl>"} {
+	for _, want := range []string{"系统名称", "某单位门户网站渗透测试", "SQL 注入", "高危", "图 1  注入回显", "<w:tbl>"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("document missing %q", want)
 		}
@@ -199,8 +203,11 @@ func TestRenderPublicTemplate(t *testing.T) {
 	if _, ok := files["word/media/image1.png"]; !ok {
 		t.Fatalf("image media missing, files=%v", keys(files))
 	}
+	if _, ok := files["word/media/image2.png"]; !ok {
+		t.Fatalf("generated screenshot must not overwrite template logo, files=%v", keys(files))
+	}
 	rels := string(files["word/_rels/document.xml.rels"])
-	if !strings.Contains(rels, "relationships/image") || !strings.Contains(rels, "media/image1.png") {
+	if !strings.Contains(rels, "relationships/image") || !strings.Contains(rels, "media/image2.png") {
 		t.Fatalf("image relationship missing: %s", rels)
 	}
 	if !strings.Contains(string(files["[Content_Types].xml"]), `Extension="png"`) {
@@ -212,6 +219,66 @@ func TestRenderPublicTemplate(t *testing.T) {
 				t.Fatalf("%s invalid: %v", name, err)
 			}
 		}
+	}
+}
+
+func TestRenderPreservesTemplateMedia(t *testing.T) {
+	tpl := testTemplate(t)
+	tplFiles := unzip(t, tpl)
+	dir := t.TempDir()
+	writePNG(t, filepath.Join(dir, "shot.png"), 60, 30)
+
+	out, err := Render(tpl, FromMarkdown(sampleFinding, dir, ConvertOptions{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := unzip(t, out)
+	for name, want := range tplFiles {
+		if !strings.HasPrefix(name, "word/media/") || strings.HasSuffix(name, "/") {
+			continue
+		}
+		if !bytes.Equal(files[name], want) {
+			t.Fatalf("模板图片被覆盖: %s", name)
+		}
+	}
+	added := 0
+	for name := range files {
+		if strings.HasPrefix(name, "word/media/") && !strings.HasSuffix(name, "/") && tplFiles[name] == nil {
+			added++
+		}
+	}
+	if added != 1 {
+		t.Fatalf("新增图片数量 = %d，期望 1，files=%v", added, keys(files))
+	}
+}
+
+func TestAddWordWrapPreservesSelfClosingParagraph(t *testing.T) {
+	p := `<w:p w14:paraId="0D6F3915"/>`
+	if got := addWordWrapToParagraph(p); got != p {
+		t.Fatalf("self-closing paragraph changed: %s", got)
+	}
+}
+
+func TestReadPackageContinuesDrawingIDs(t *testing.T) {
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.Create("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := `<w:document><w:body><w:p><w:r><w:drawing><wp:inline><wp:docPr id="7" name="Picture 7"/></wp:inline></w:drawing></w:r></w:p></w:body></w:document>`
+	if _, err := w.Write([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pkg, err := readPackage(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pkg.docPrSeq != 7 {
+		t.Fatalf("docPrSeq = %d, want 7", pkg.docPrSeq)
 	}
 }
 
@@ -259,7 +326,7 @@ func TestImageParagraphIsUnindentedAndCentered(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc := string(unzip(t, out)["word/document.xml"])
-	marker := strings.Index(doc, "<w:drawing")
+	marker := strings.LastIndex(doc, "<w:drawing")
 	if marker < 0 {
 		t.Fatal("image drawing not found")
 	}
@@ -331,7 +398,7 @@ func TestPublicTemplateRenders(t *testing.T) {
 	if err := ValidateXML([]byte(doc)); err != nil {
 		t.Fatalf("document.xml invalid: %v", err)
 	}
-	for _, want := range []string{"安全漏洞名称", "SQL 注入", "脆弱性评价"} {
+	for _, want := range []string{"漏洞详情", "SQL 注入", "风险等级："} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("public template output missing %q", want)
 		}
@@ -352,7 +419,7 @@ func TestRenderEscapesMarkup(t *testing.T) {
 			Severity: "高危",
 		}}}},
 		Scope:  []ScopeRow{{Name: "a<&b", URL: "http://x/?a=1&b=2"}},
-		Groups: []Group{{Name: "SQL<注入>", Count: 1, Severity: "高危"}},
+		Groups: []Group{{System: "a<&b", Name: "SQL<注入>", Count: 1, Severity: "高危"}},
 	}
 	out, err := Render(testTemplate(t), data)
 	if err != nil {
@@ -427,7 +494,7 @@ func mediaCount(files map[string][]byte) int {
 func TestExpressions(t *testing.T) {
 	data := &DocData{
 		Total:  2,
-		Groups: []Group{{Name: "SQL注入", Count: 2, Severity: "高危"}},
+		Groups: []Group{{System: "system-a", Name: "SQL注入", Count: 2, Severity: "高危"}},
 		Scope:  []ScopeRow{{Name: "门户", URL: "http://example.com"}},
 		Systems: []System{{Vulns: []Vuln{{
 			Title: "t",
@@ -438,6 +505,7 @@ func TestExpressions(t *testing.T) {
 	ctx := newValueCtx(data)
 	ctx = ctx.child("v", data.Systems[0].Vulns[0])
 	cases := map[string]string{
+		`groups[0].system`: "system-a",
 		`groups[0].name if groups|length > 0 else ""`: "SQL注入",
 		`groups[3].name if groups|length > 3 else ""`: "",
 		`scope[0].url`: "http://example.com",
@@ -578,7 +646,9 @@ func TestFromSummaryMarkdown(t *testing.T) {
 	if data.Systems[0].Name != "a.example.com" || data.Systems[1].Name != "b.example.com" {
 		t.Fatalf("system order = %+v", data.Systems)
 	}
-	if len(data.Groups) != 2 || data.Groups[0].Name != "未授权访问" || data.Groups[0].Count != 1 {
+	if len(data.Groups) != 2 ||
+		data.Groups[0].System != "a.example.com" || data.Groups[0].Name != "a.example.com 未授权访问" || data.Groups[0].Count != 1 || data.Groups[0].Severity != "严重" ||
+		data.Groups[1].System != "b.example.com" || data.Groups[1].Name != "b.example.com SQL 注入" || data.Groups[1].Count != 1 || data.Groups[1].Severity != "中危" {
 		t.Fatalf("groups = %+v", data.Groups)
 	}
 	v := data.Systems[0].Vulns[0]
@@ -593,6 +663,71 @@ func TestFromSummaryMarkdown(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(v.After, "\n"), "增加鉴权") {
 		t.Fatalf("after = %+v", v.After)
+	}
+}
+
+func TestSummaryKeepsOriginalFindingNames(t *testing.T) {
+	md := "# 漏洞发现汇总报告\n\n" +
+		"## 漏洞明细\n\n" +
+		"### 1. [MEDIUM] 缓存文件未授权访问导致管理员信息泄露\n\n" +
+		"- **类别**：敏感信息泄露 / 未授权访问\n\n" +
+		"**详细报告：**\n\n" +
+		"## 概述\n\nhttp://medium.example/cache\n\n" +
+		"### 2. [HIGH] 后台缓存文件未授权泄露\n\n" +
+		"- **类别**：敏感信息泄露 / 未授权访问\n\n" +
+		"**详细报告：**\n\n" +
+		"## 概述\n\nhttp://high.example/cache\n"
+
+	data := FromMarkdown(md, t.TempDir(), ConvertOptions{})
+	if len(data.Groups) != 2 {
+		t.Fatalf("groups = %+v", data.Groups)
+	}
+	if data.Groups[0].System != "high.example" || data.Groups[0].Name != "后台缓存文件未授权泄露" || data.Groups[0].Count != 1 || data.Groups[0].Severity != "高危" {
+		t.Fatalf("first group = %+v", data.Groups[0])
+	}
+	if data.Groups[1].System != "medium.example" || data.Groups[1].Name != "缓存文件未授权访问导致管理员信息泄露" || data.Groups[1].Count != 1 || data.Groups[1].Severity != "中危" {
+		t.Fatalf("second group = %+v", data.Groups[1])
+	}
+
+	out, err := Render(testTemplate(t), data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(unzip(t, out)["word/document.xml"])
+	tbl := groupSummaryTable(t, doc)
+	for _, want := range []string{"后台缓存文件未授权泄露", "缓存文件未授权访问导致管理员信息泄露"} {
+		if !strings.Contains(tbl, want) {
+			t.Fatalf("summary table missing original finding name %q:\n%s", want, tbl)
+		}
+	}
+	if strings.Contains(tbl, "敏感信息泄露 / 未授权访问") {
+		t.Fatalf("summary table still uses category instead of finding name:\n%s", tbl)
+	}
+}
+
+func TestSummaryGroupsSameTitleBySystem(t *testing.T) {
+	md := "# 漏洞发现汇总报告\n\n" +
+		"## 漏洞明细\n\n" +
+		"### 1. [HIGH] SQL 注入\n\n" +
+		"- **受影响主机**：a.example\n\n" +
+		"**详细报告：**\n\n" +
+		"## 概述\n\nhttp://a.example/login?id=1\n\n" +
+		"### 2. [HIGH] SQL 注入\n\n" +
+		"- **受影响主机**：b.example\n\n" +
+		"**详细报告：**\n\n" +
+		"## 概述\n\nhttp://b.example/login?id=1\n"
+
+	data := FromMarkdown(md, t.TempDir(), ConvertOptions{})
+	if len(data.Groups) != 2 {
+		t.Fatalf("same title on different systems should stay separate: %+v", data.Groups)
+	}
+	if data.Groups[0].System != "a.example" || data.Groups[0].Name != "SQL 注入" ||
+		data.Groups[0].Count != 1 || data.Groups[0].Severity != "高危" {
+		t.Fatalf("first group = %+v", data.Groups[0])
+	}
+	if data.Groups[1].System != "b.example" || data.Groups[1].Name != "SQL 注入" ||
+		data.Groups[1].Count != 1 || data.Groups[1].Severity != "高危" {
+		t.Fatalf("second group = %+v", data.Groups[1])
 	}
 }
 
@@ -611,7 +746,7 @@ func TestSummaryRender(t *testing.T) {
 			t.Fatalf("template tag left in document: %s", bad)
 		}
 	}
-	for _, want := range []string{"a.example.com 未授权访问", "b.example.com SQL 注入"} {
+	for _, want := range []string{"系统名称", "a.example.com 未授权访问", "b.example.com SQL 注入"} {
 		if !strings.Contains(doc, want) {
 			t.Fatalf("document missing %q", want)
 		}
@@ -636,10 +771,9 @@ func TestRenderPublicTemplateSummary(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		"系统名称",
 		"a.example.com 未授权访问",
 		"b.example.com SQL 注入",
-		"未授权访问",
-		"SQL注入",
 		"a.example.com/admin",
 	} {
 		if !strings.Contains(doc, want) {
@@ -655,6 +789,7 @@ func TestRenderExpandsGroupTable(t *testing.T) {
 			groups := make([]Group, count)
 			for i := 0; i < count; i++ {
 				groups[i] = Group{
+					System:   fmt.Sprintf("系统%02d", i+1),
 					Name:     fmt.Sprintf("类别%02d", i+1),
 					Count:    i + 1,
 					Severity: severities[i%len(severities)],
@@ -679,9 +814,6 @@ func TestRenderExpandsGroupTable(t *testing.T) {
 			}
 			tbl := groupSummaryTable(t, doc)
 			wantRows := count + 1
-			if wantRows < 5 {
-				wantRows = 5
-			}
 			if got := tableRowCount(tbl); got != wantRows {
 				t.Fatalf("summary table rows = %d, want %d", got, wantRows)
 			}
@@ -689,6 +821,12 @@ func TestRenderExpandsGroupTable(t *testing.T) {
 				if !strings.Contains(tbl, g.Name) {
 					t.Fatalf("expanded group table missing %q:\n%s", g.Name, tbl)
 				}
+				if !strings.Contains(tbl, g.System) {
+					t.Fatalf("expanded group table missing system %q:\n%s", g.System, tbl)
+				}
+			}
+			if !strings.Contains(tbl, "系统名称") {
+				t.Fatalf("expanded group table missing 系统名称 header:\n%s", tbl)
 			}
 			if strings.Contains(tbl, "{{") || strings.Contains(tbl, "{%") {
 				t.Fatalf("template tag left after group expansion:\n%s", tbl)
@@ -702,10 +840,10 @@ func tableRowCount(tbl string) int {
 	return strings.Count(tbl, "<w:tr>") + strings.Count(tbl, "<w:tr ")
 }
 
-// groupSummaryTable 取出「漏洞汇总如下」后面的分类汇总表。
+// groupSummaryTable 取出带「系统名称」列的漏洞统计表。
 func groupSummaryTable(t *testing.T, doc string) string {
 	t.Helper()
-	marker := strings.Index(doc, "安全漏洞名称")
+	marker := strings.Index(doc, "<w:t>系统名称</w:t>")
 	if marker < 0 {
 		t.Fatal("group summary table header not found")
 	}
@@ -745,22 +883,18 @@ func TestRenderSeveritySummaryIncludesCritical(t *testing.T) {
 		Medium:      1,
 		Low:         1,
 		Risk:        "严重状态",
-		Groups:      []Group{{Name: "严重漏洞", Count: 1, Severity: "严重"}},
+		Groups:      []Group{{System: "critical.example", Name: "严重漏洞", Count: 1, Severity: "严重"}},
 	}
 	out, err := Render(testTemplate(t), data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := string(unzip(t, out)["word/document.xml"])
-	summary := paragraphTextContaining(t, doc, "经安全服务团队测试")
-	for _, want := range []string{"共发现4处安全漏洞", "严重1个", "高危1个", "中危1个", "低危1个"} {
+	summary := paragraphTextContaining(t, doc, "本次测试共确认")
+	for _, want := range []string{"4 个安全问题", "严重 1 个", "高危 1 个", "中危 1 个", "低危 1 个"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("severity summary missing %q: %s", want, summary)
 		}
-	}
-	overview := paragraphTextContaining(t, doc, "本次渗透测试主要采用")
-	if !strings.Contains(overview, "存在漏洞严重1个，高危1个，中危1个，低危1个") {
-		t.Fatalf("overview severity summary missing critical: %s", overview)
 	}
 	if strings.Contains(doc, "{{ critical }}") {
 		t.Fatal("critical tag left in document")
@@ -774,6 +908,9 @@ func paragraphTextContaining(t *testing.T, doc, marker string) string {
 		t.Fatalf("paragraph marker %q not found", marker)
 	}
 	start := strings.LastIndex(doc[:i], "<w:p ")
+	if plain := strings.LastIndex(doc[:i], "<w:p>"); plain > start {
+		start = plain
+	}
 	if start < 0 {
 		t.Fatalf("paragraph start for %q not found", marker)
 	}
@@ -822,20 +959,19 @@ func keys(m map[string][]byte) []string {
 	return out
 }
 
-func TestPublicTemplateFillsApprovalDates(t *testing.T) {
+func TestPublicTemplateCoverKeepsVersionOnly(t *testing.T) {
 	data := &DocData{ProjectName: "项目", DateCN: "2026年11月10日"}
 	out, err := Render(testTemplate(t), data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	doc := string(unzip(t, out)["word/document.xml"])
-	for _, label := range []string{"审批日期", "批准日期"} {
-		got, ok := nextTextAfter(doc, label)
-		if !ok {
-			t.Fatalf("%s cell not found", label)
-		}
-		if got != data.DateCN {
-			t.Fatalf("%s = %q, want %q", label, got, data.DateCN)
+	if !strings.Contains(doc, "报告版本") || !strings.Contains(doc, "V1.0") {
+		t.Fatal("封面缺少版本信息")
+	}
+	for _, gone := range []string{"审批日期", "批准日期", "ARTEX"} {
+		if strings.Contains(doc, gone) {
+			t.Fatalf("封面仍包含已移除内容 %q", gone)
 		}
 	}
 }

@@ -21,8 +21,14 @@ type ReproductionStep = {
   number: number;
   title: string;
   body: string;
+  residual: string;
+  images: string;
   after: string;
   bindingIds: string[];
+  rawBody?: string;
+  rawResidual?: string;
+  rawImages?: string;
+  rawAfter?: string;
 };
 
 function extractSection(report: string) {
@@ -34,16 +40,51 @@ function extractSection(report: string) {
   return (end >= 0 ? tail.slice(0, end) : tail).trim();
 }
 
-function withoutPacket(text: string) {
-  // The binding disclosures below each step already render the captured raw
-  // HTTP transcript. Keep the report's own commands and payload snippets,
-  // otherwise an "输入" section that only contains a curl/bash block looks empty.
-  return text.replace(/```http[^\n]*\n[\s\S]*?```/gi, "").trim();
-}
-
 const imageLine = /^\s*!\[[^\]]*\]\([^)\s]+(?:\s+"[^"]*")?\)\s*$/;
 const captionLine = /^[-*]\s+\*\*[^\n]*\*\*[^\n]*$/;
-const evidenceLine = /\*\*证据来源[^*\n]*\*\*[：:][^\n]*/;
+const httpLeadIn = /^(?:真实)?(?:请求|响应)(?:报文|包|头|体|行)?(?:[（(][^）)]*[）)])?\s*[：:]$/;
+const evidenceLine = /\*\*证据来源[^*\n]*\*\*[^\n]*/;
+const evidenceLineGlobal = /\*\*证据来源[^*\n]*\*\*[^\n]*/g;
+
+function withoutPacket(text: string) {
+  // The binding disclosures already render the captured raw HTTP transcript.
+  // Keep the report's own commands and payload snippets, but drop fenced
+  // ```http blocks together with the short caption that introduced them.
+  // Otherwise a caption such as 「真实响应（binding 38，节选）：」 is left
+  // dangling in front of the next section.
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
+    const marker = fenceMarker(trimmed);
+    if (!marker) {
+      out.push(lines[i]);
+      continue;
+    }
+    const info = trimmed.slice(marker.length).trim().toLowerCase();
+    if (!info.startsWith("http")) {
+      out.push(lines[i]);
+      for (i++; i < lines.length; i++) {
+        out.push(lines[i]);
+        const close = lines[i].trim();
+        if (close.startsWith(marker) && close.slice(marker.length).trim() === "") break;
+      }
+      continue;
+    }
+
+    let last = out.length - 1;
+    while (last >= 0 && out[last].trim() === "") last--;
+    if (last >= 0 && httpLeadIn.test(out[last].trim())) {
+      out.length = last;
+      while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();
+    }
+    for (i++; i < lines.length; i++) {
+      const close = lines[i].trim();
+      if (close.startsWith(marker) && close.slice(marker.length).trim() === "") break;
+    }
+  }
+  return out.join("\n").trim();
+}
 
 function isScreenshotCaption(line: string) {
   if (!captionLine.test(line.trim())) return false;
@@ -100,8 +141,9 @@ function normalizeScreenshotCaptions(text: string) {
 }
 
 // Split at the first screenshot so the bound-packet disclosure can render
-// before it. A short bold caption such as "- **截图**：" stays with the image;
-// analysis that follows the image remains in `after` and keeps its order.
+// immediately before it. A short bold caption such as "- **截图**：" stays
+// with the image; analysis that follows the image remains in `after` and
+// keeps its order.
 function splitAtScreenshot(text: string) {
   const normalized = text.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
@@ -131,50 +173,17 @@ function fenceMarker(trimmed: string) {
   return match ? match[1] : "";
 }
 
-// Mirrors evidenceBlockEnd in report/step_packets.go: the evidence block owns
-// the evidence line plus its indented details and fenced code blocks.
-function evidenceBlockEnd(lines: string[], start: number) {
-  let end = start + 1;
-  let fence = "";
-  for (let i = start + 1; i < lines.length; i++) {
-    const line = lines[i];
-    const trimmed = line.trim();
-    if (fence) {
-      end = i + 1;
-      if (trimmed.startsWith(fence) && trimmed.slice(fence.length).trim() === "") fence = "";
-      continue;
-    }
-    const marker = fenceMarker(trimmed);
-    if (marker) {
-      fence = marker;
-      end = i + 1;
-      continue;
-    }
-    if (trimmed === "") continue;
-    if (/^(?: {2,}|\t)/.test(line)) {
-      end = i + 1;
-      continue;
-    }
-    break;
-  }
-  return end;
-}
-
-// Split so the bound-packet disclosure renders right after the 「证据来源」
-// block. Steps without an evidence line keep the previous screenshot anchor.
-function splitAtEvidence(text: string) {
-  const normalized = text.replace(/\r\n/g, "\n");
-  const lines = normalized.split("\n");
-  const start = lines.findIndex((line) => evidenceLine.test(line));
-  if (start >= 0) {
-    const end = evidenceBlockEnd(lines, start);
-    return {
-      body: lines.slice(0, end).join("\n").trim(),
-      after: lines.slice(end).join("\n").trim(),
-    };
-  }
-  const { body, images, after } = splitAtScreenshot(normalized);
-  return { body, after: [images, after].filter(Boolean).join("\n\n") };
+// Keep only the 「证据来源」 line from the evidence group. Once the binding
+// resolves, the captured packets are authoritative; the agent's notes,
+// deserialised excerpts and copied transcripts below this line are redundant.
+function splitAfterEvidence(text: string) {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  const index = lines.findIndex((line) => evidenceLine.test(line));
+  if (index < 0) return { before: text.trim(), after: "" };
+  return {
+    before: lines.slice(0, index + 1).join("\n").trim(),
+    after: "",
+  };
 }
 
 function bindingIdsFromText(text: string): string[] {
@@ -182,7 +191,7 @@ function bindingIdsFromText(text: string): string[] {
   // sentence such as "与 binding 39/40 逐字节一致" would attach #39 to a step
   // that actually uses #40 and #42.
   const declared = [...text.matchAll(/本步骤(?:使用|绑定|引用)[^\n]*/g)].map((match) => match[0]);
-  const evidenceLines = [...text.matchAll(/\*\*证据来源[^*\n]*\*\*[：:][^\n]*/g)].map((match) => match[0]);
+  const evidenceLines = [...text.matchAll(evidenceLineGlobal)].map((match) => match[0]);
   const source = declared.length > 0 ? declared.join("\n") : evidenceLines.length > 0 ? evidenceLines.join("\n") : text;
 
   const ids: string[] = [];
@@ -199,17 +208,85 @@ function bindingIdsFromText(text: string): string[] {
   return ids;
 }
 
+// Mirrors canonicalEvidenceSource in report/step_packets.go: the finding page
+// renders the same 证据来源 line as Markdown/Word, built from the resolved
+// bindings instead of the agent's bracket decoration.
+function canonicalEvidenceSource(bindingIds: string[], bindings?: FindingTrafficBinding[]): string {
+  if (!bindings || bindingIds.length === 0) return "";
+  const parts: string[] = [];
+  for (const id of bindingIds) {
+    const binding = bindings.find((item) => item.id === id);
+    if (!binding) return "";
+    let part = `证据ID ${id}`;
+    const trafficId = (binding.snapshot?.source_traffic_id ?? "").trim();
+    if (trafficId) part += ` / 流量ID ${trafficId}`;
+    const role = evidenceRoleLabel(binding.role);
+    if (role) part += ` / 用途：${role}`;
+    parts.push(part);
+  }
+  return `**证据来源**：已绑定真实流量（${parts.join("；")}）`;
+}
+
+function evidenceRoleLabel(role?: string): string {
+  switch ((role ?? "").trim().toLowerCase()) {
+    case "":
+      return "";
+    case "baseline":
+      return "对照基线";
+    case "proof":
+      return "漏洞证明";
+    case "supporting":
+      return "辅助证据";
+    case "verification":
+      return "复验";
+    default:
+      return (role ?? "").trim();
+  }
+}
+
+function localizeEvidenceTerms(text: string): string {
+  return text
+    .replace(/\bbinding\s*#?\s*(\d+(?:\s*[/、,，]\s*#?\d+)*)/gi, "证据ID $1")
+    .replace(/\btraffic_id\b/gi, "流量ID")
+    .replace(/\brole\s*=\s*([a-z_-]+)/gi, (_match, role: string) => `用途：${evidenceRoleLabel(role)}`);
+}
+
+function rewriteEvidenceSource(text: string, canonical: string): string {
+  if (!canonical) return text;
+  return text.replace(evidenceLine, canonical);
+}
+
+// splitStep cleans the agent's raw transcripts only when the step declares
+// bindings that can stand in for them. Steps without bindings keep the report
+// text untouched; the panel re-checks resolution after the traffic list loads
+// and falls back to the original split when a binding is missing.
+function splitStep(text: string): Omit<ReproductionStep, "number" | "title"> {
+  const raw = normalizeScreenshotCaptions(text);
+  const bindingIds = bindingIdsFromText(raw);
+  const shown = splitAtScreenshot(bindingIds.length > 0 ? withoutPacket(raw) : raw);
+  const original = splitAtScreenshot(raw);
+  const shownParts = bindingIds.length > 0 ? splitAfterEvidence(shown.body) : { before: shown.body, after: "" };
+  return {
+    body: localizeEvidenceTerms(shownParts.before),
+    residual: localizeEvidenceTerms(shownParts.after),
+    images: shown.images,
+    after: localizeEvidenceTerms(shown.after),
+    rawBody: original.body,
+    rawResidual: "",
+    rawImages: original.images,
+    rawAfter: original.after,
+    bindingIds,
+  };
+}
+
 function parseSteps(report: string, fallback: string, ui: UITranslate): ReproductionStep[] {
   const section = extractSection(report);
   if (!section) {
-    const { body, after } = splitAtEvidence(fallback.trim() || ui("screen.30041138cebbff"));
     return [
       {
         number: 1,
         title: ui("screen.e481346b5979a5"),
-        body,
-        after,
-        bindingIds: [],
+        ...splitStep(fallback.trim() || ui("screen.30041138cebbff")),
       },
     ];
   }
@@ -222,8 +299,7 @@ function parseSteps(report: string, fallback: string, ui: UITranslate): Reproduc
     markers = [...section.matchAll(/^\s*(?:###\s*)?(?:步骤\s*)?(\d+)[.、:：)）]\s*(.+)$/gim)];
   }
   if (markers.length === 0) {
-    const { body, after } = splitAtEvidence(normalizeScreenshotCaptions(withoutPacket(section)));
-    return [{ number: 1, title: ui("screen.95454d7e6d0dea"), body, after, bindingIds: [] }];
+    return [{ number: 1, title: ui("screen.95454d7e6d0dea"), ...splitStep(section) }];
   }
 
   return markers.map((marker, index) => {
@@ -232,14 +308,10 @@ function parseSteps(report: string, fallback: string, ui: UITranslate): Reproduc
     const raw = section.slice(start, end).trim();
     const firstLine = marker[2].trim();
     const rest = raw.slice(marker[0].length).trim();
-    const cleaned = normalizeScreenshotCaptions(withoutPacket(rest));
-    const { body, after } = splitAtEvidence(cleaned);
     return {
       number: Number(marker[1]),
       title: firstLine,
-      body,
-      after,
-      bindingIds: bindingIdsFromText(cleaned),
+      ...splitStep(rest),
     };
   });
 }
@@ -369,9 +441,9 @@ function BindingPacket({
           onClick={() => setOpen((current) => !current)}
         >
           {open ? <ChevronDownIcon /> : <ChevronRightIcon />}
-          {open ? ui("screen.fe18eeee986d6a") : ui("screen.99a9b4decc0e7c")} #{bindingId}
+          {open ? ui("screen.fe18eeee986d6a") : ui("screen.99a9b4decc0e7c")}（证据ID {bindingId}）
         </Button>
-        {binding ? <Badge variant="secondary">{binding.role}</Badge> : null}
+        {binding ? <Badge variant="secondary">{evidenceRoleLabel(binding.role)}</Badge> : null}
         {open && detail ? (
           <Button
             type="button"
@@ -480,6 +552,27 @@ function PacketDisclosure({
   );
 }
 
+function StepScreenshots({ text }: { text: string }) {
+  const lines = text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const captions = lines.filter((line) => !imageLine.test(line));
+  const images = lines.filter((line) => imageLine.test(line));
+  return (
+    <div className="mt-2">
+      {captions.length > 0 ? <Markdown text={captions.join("\n")} /> : null}
+      {images.length > 0 ? (
+        <div className="mt-2 space-y-3">
+          {images.map((image) => (
+            <Markdown key={image} text={image} />
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function FindingReproductionPanel({ finding, contextTask }: { finding: Finding; contextTask?: string }) {
   const { ui } = useUITranslation();
 
@@ -531,6 +624,16 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
           </div>
         ))}
         {steps.map((step) => {
+          const missingBinding =
+            traffic !== undefined &&
+            step.bindingIds.length > 0 &&
+            step.bindingIds.some((id) => !traffic.some((item) => item.id === id));
+          const bodyText = missingBinding
+            ? (step.rawBody ?? step.body)
+            : rewriteEvidenceSource(step.body, canonicalEvidenceSource(step.bindingIds, traffic));
+          const residualText = missingBinding ? (step.rawResidual ?? "") : step.residual;
+          const imagesText = missingBinding ? (step.rawImages ?? step.images) : step.images;
+          const afterText = missingBinding ? (step.rawAfter ?? step.after) : step.after;
           return (
             <div key={`${step.number}-${step.title}`} className="relative rounded-lg border bg-background p-4">
               <div className="min-w-0">
@@ -543,14 +646,16 @@ export function FindingReproductionPanel({ finding, contextTask }: { finding: Fi
                     <h3 className="min-w-0 break-words font-semibold text-sm leading-5">{step.title}</h3>
                   </div>
                 </div>
-                {step.body ? <Markdown text={step.body} /> : null}
+                {bodyText ? <Markdown text={bodyText} /> : null}
                 <PacketDisclosure
                   findingId={finding.id}
                   bindingIds={step.bindingIds}
                   bindings={traffic}
                   contextTask={contextTask}
                 />
-                {step.after ? <Markdown text={step.after} /> : null}
+                {residualText ? <Markdown text={residualText} /> : null}
+                {imagesText ? <StepScreenshots text={imagesText} /> : null}
+                {afterText ? <Markdown text={afterText} /> : null}
               </div>
             </div>
           );

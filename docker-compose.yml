@@ -74,6 +74,8 @@ services:
       ARTEX_TOOL_MEMORY_LIMIT_MB: ${ARTEX_TOOL_MEMORY_LIMIT_MB:-}
       ARTEX_TOOL_TIMEOUT_S: ${ARTEX_TOOL_TIMEOUT_S:-}
       ARTEX_TOOL_PIDS_LIMIT: ${ARTEX_TOOL_PIDS_LIMIT:-}
+      # Word 报告模板覆盖；文件放在 ./data 下，容器内路径为 /app/data/...
+      ARTEX_REPORT_TEMPLATE: ${ARTEX_REPORT_TEMPLATE:-}
       # 沙箱容器隔离配置（子 Agent 的 Bash / 文件 / 脚本 / Playwright 在独立容器内执行）
       ARTEX_SANDBOX_MODE: ${ARTEX_SANDBOX_MODE:-docker}
       ARTEX_DOCKER_HOST: ${ARTEX_DOCKER_HOST:-http://docker-socket-proxy:2375}

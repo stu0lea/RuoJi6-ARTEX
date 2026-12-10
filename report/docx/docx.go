@@ -1,4 +1,4 @@
-package reportenhance
+package docx
 
 import (
 	"context"
@@ -53,7 +53,7 @@ func (m *Manager) Start(taskID int64, render func(ctx context.Context) ([]byte, 
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				log.Printf("[reportenhance] 生成 Word 异常: %v", r)
+				log.Printf("[report/docx] 生成 Word 异常: %v", r)
 				m.finish(j, "", fmt.Errorf("internal error: %v", r))
 			}
 		}()

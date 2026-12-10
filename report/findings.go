@@ -119,6 +119,9 @@ func findingsMarkdown(fs []*db.DBFinding, generatedAt time.Time, opt MarkdownOpt
 		if s := strings.TrimSpace(f.Summary); s != "" {
 			fmt.Fprintf(&b, "%s\n\n", s)
 		}
+		if rm := strings.TrimSpace(f.Remark); rm != "" && !opt.ForWord {
+			fmt.Fprintf(&b, "**备注：**\n\n%s\n\n", rm)
+		}
 		if e := strings.TrimSpace(f.Evidence); e != "" && opt.IncludeEvidence {
 			fmt.Fprintf(&b, "**证据：**\n\n```\n%s\n```\n\n", e)
 		}
@@ -174,6 +177,9 @@ func SingleFindingMarkdownWith(f *db.DBFinding, generatedAt time.Time, opt Markd
 	if s := strings.TrimSpace(f.Summary); s != "" {
 		fmt.Fprintf(&b, "## 概述\n\n%s\n\n", s)
 	}
+	if rm := strings.TrimSpace(f.Remark); rm != "" && !opt.ForWord {
+		fmt.Fprintf(&b, "## 备注\n\n%s\n\n", rm)
+	}
 	if e := strings.TrimSpace(f.Evidence); e != "" && !opt.ForWord {
 		fmt.Fprintf(&b, "## 证据\n\n```\n%s\n```\n\n", e)
 	}
@@ -198,7 +204,7 @@ func exportReportMarkdown(f *db.DBFinding, opt MarkdownOptions) string {
 		rep = stripWordExcludedSections(rep)
 	}
 	rep = normalizeScreenshotCaptions(rep)
-	return strings.TrimSpace(inlineStepPackets(rep, f, opt.Inline))
+	return localizeEvidenceTerms(strings.TrimSpace(inlineStepPackets(rep, f, opt.Inline)))
 }
 
 var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
@@ -231,7 +237,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	var buf bytes.Buffer
 	buf.WriteString("\xEF\xBB\xBF") // UTF-8 BOM
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "流量证据数量", "流量证据ID"})
+	_ = w.Write([]string{"ID", "名称", "类别", "严重等级", "状态", "所属任务", "发现时间", "概述", "备注", "流量证据数量", "流量证据ID"})
 	for _, f := range items {
 		_ = w.Write([]string{
 			fmt.Sprintf("%d", f.ID),
@@ -242,6 +248,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 			f.TaskDescription,
 			f.CreatedAt.Format("2006-01-02 15:04:05"),
 			strings.TrimSpace(f.Summary),
+			strings.TrimSpace(f.Remark),
 			fmt.Sprint(len(f.TrafficBindings)), findingTrafficIDs(f),
 		})
 	}

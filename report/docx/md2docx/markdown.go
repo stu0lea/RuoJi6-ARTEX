@@ -395,7 +395,7 @@ func parseInlineStyle(s string, st inlineStyle) []run {
 				i++
 				continue
 			}
-			// 行内图片与 reportenhance 一样直接丢弃，只处理独占一行的图片。
+			// 行内图片与 report/docx 一样直接丢弃，只处理独占一行的图片。
 			flush()
 			i = next
 

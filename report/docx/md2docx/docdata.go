@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-// 报告内的私有标记，与 reportenhance 保持一致：渲染时还原成对应样式。
+// 报告内的私有标记，与 report/docx 保持一致：渲染时还原成对应样式。
 const (
 	codeSentinel    = "\uE000" // 代码块段落 -> 等宽字体
 	captionSentinel = "\uE001" // 图注段落 -> 居中灰色
@@ -24,7 +24,7 @@ const (
 	imageSep        = "\uE007" // imageSentinel 内 path 与 caption 的分隔符
 )
 
-// DocData 与 Word 模板里的标签一一对应，字段名沿用 reportenhance 的 JSON 命名。
+// DocData 与 Word 模板里的标签一一对应，字段名沿用 report/docx 的 JSON 命名。
 type DocData struct {
 	ProjectName string     `json:"project_name"`
 	DateCN      string     `json:"date_cn"`
@@ -64,6 +64,7 @@ type ScopeRow struct {
 }
 
 type Group struct {
+	System   string `json:"system"`
 	Name     string `json:"name"`
 	Count    int    `json:"count"`
 	Severity string `json:"severity"`
@@ -196,7 +197,7 @@ func fromSingleReport(md, baseDir string, opts ConvertOptions) *DocData {
 	}}
 	scopeURL := location
 	data.Scope = []ScopeRow{{Name: project, URL: scopeURL}}
-	data.Groups = []Group{{Name: cls, Count: 1, Severity: severityCN(sev)}}
+	data.Groups = []Group{{System: sysName, Name: cls, Count: 1, Severity: severityCN(sev)}}
 	data.Risk = riskState(data)
 	return data
 }
@@ -495,7 +496,7 @@ func isFixHeading(t string) bool {
 	return strings.Contains(t, "修复") || strings.Contains(t, "整改") || strings.Contains(t, "加固建议")
 }
 
-// blocksToParas 把排版块转成模板里的段落列表，使用与 reportenhance 相同的私有标记。
+// blocksToParas 把排版块转成模板里的段落列表，使用与 report/docx 相同的私有标记。
 func blocksToParas(bs []block, baseDir string) []string {
 	out := make([]string, 0, len(bs))
 	for _, b := range bs {
@@ -542,7 +543,7 @@ func blocksToParas(bs []block, baseDir string) []string {
 func blockText(b block) string {
 	text := runsText(parseInline(b.text))
 	if b.kind == blockList {
-		// 与 reportenhance 一致：无序列表统一成圆点，有序列表保留编号。
+		// 与 report/docx 一致：无序列表统一成圆点，有序列表保留编号。
 		if b.ordered {
 			return strings.TrimSpace(b.marker) + " " + text
 		}
